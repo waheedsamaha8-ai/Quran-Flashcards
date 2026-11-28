@@ -1,0 +1,455 @@
+@import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Tajawal:wght@400;500;700;800&display=swap');
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Uthmanic';
+  src: url('/fonts/AmiriQuranCompact.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-quran: "Uthmanic", "Amiri", "Traditional Arabic", serif;
+  --font-amiri: "Amiri", serif;
+  --font-sans: "Tajawal", sans-serif;
+
+  --color-cream-50: #fdfcf7;
+  --color-cream-100: #f8f5ea;
+  --color-cream-200: #eee8d5;
+  --color-olive-500: #556b2f;
+  --color-olive-600: #425424;
+  --color-olive-700: #313f1a;
+  --color-olive-800: #222c12;
+  --color-gold-500: #d4af37;
+  --color-gold-600: #b8962a;
+}
+
+:root {
+  --app-bg: #1b2e24;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #274133 0%, #1b2e24 58%, #111e17 100%);
+  --app-pattern-opacity: 0.24;
+  --app-card: #f7efe0;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 236, 214, 0.14) 62%, rgba(168, 128, 66, 0.12) 100%),
+    radial-gradient(circle at 12% 14%, rgba(168, 124, 58, 0.06) 0%, transparent 40%),
+    radial-gradient(circle at 88% 84%, rgba(154, 112, 48, 0.07) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 252, 242, 0.44) 0%, rgba(235, 219, 186, 0.12) 100%);
+  --app-card-text: #1c150c;
+  --app-card-muted: #6c5a44;
+  --app-card-inset-shadow: inset 0 0 24px rgba(138, 98, 42, 0.12), inset 0 0 7px rgba(102, 68, 24, 0.09), inset 0 1px 0 rgba(255, 253, 246, 0.78);
+  --app-card-shadow: 0 11px 24px -4px rgba(4, 12, 8, 0.4), 0 4px 10px rgba(4, 12, 8, 0.24), 0 0 13px 0 rgba(4, 12, 8, 0.18);
+  --app-stack-paper: #efe4cd;
+  --app-stack-shadow: 0 6px 15px -3px rgba(4, 12, 8, 0.26), 0 2px 6px rgba(4, 12, 8, 0.16);
+  --app-stack-border: rgba(154, 118, 56, 0.34);
+  --app-paper-grain-opacity: 0.095;
+  --app-paper-grain-blend: multiply;
+  --app-text: #f8f4e8;
+  --app-text-muted: rgba(248, 244, 232, 0.76);
+  --app-context-text: #f0d37e;
+  --app-accent: #e5c158;
+  --app-accent-strong: #a67c18;
+  --app-border: #13221a;
+  --app-sidebar: #16261d;
+  --app-modal: #fdfbf5;
+  --app-modal-surface: #f3eee0;
+  --app-modal-border: #dfd6be;
+  --app-modal-text: #1a1814;
+  --app-modal-muted: #5e5648;
+  --app-button: #1f3b2c;
+  --app-button-text: #fdfaf0;
+  --app-fab-bg: #fdfaf0;
+  --app-fab-text: #1f3b2c;
+  --app-fab-border: #d4af47;
+  --app-fab-shadow: 0 8px 24px rgba(8, 18, 12, 0.45), 0 0 0 3px rgba(212, 175, 71, 0.24);
+  --app-karaoke-bg: rgba(212, 175, 55, 0.24);
+  --app-karaoke-underline: rgba(166, 124, 24, 0.78);
+  --app-success: #1f7a3e;
+  --app-warning: #c87114;
+  --app-danger: #be2727;
+  --context-shadow: 0 2px 6px rgba(6, 14, 10, 0.72);
+}
+
+/* 1. Royal Andalusian Forest-Olive & Antique Gold */
+.theme-olive {
+  --app-bg: #1b2e24;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #274133 0%, #1b2e24 58%, #111e17 100%);
+  --app-pattern-opacity: 0.24;
+  --app-card: #f7efe0;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 236, 214, 0.14) 62%, rgba(168, 128, 66, 0.12) 100%),
+    radial-gradient(circle at 12% 14%, rgba(168, 124, 58, 0.06) 0%, transparent 40%),
+    radial-gradient(circle at 88% 84%, rgba(154, 112, 48, 0.07) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 252, 242, 0.44) 0%, rgba(235, 219, 186, 0.12) 100%);
+  --app-card-text: #1c150c;
+  --app-card-muted: #6c5a44;
+  --app-card-inset-shadow: inset 0 0 24px rgba(138, 98, 42, 0.12), inset 0 0 7px rgba(102, 68, 24, 0.09), inset 0 1px 0 rgba(255, 253, 246, 0.78);
+  --app-card-shadow: 0 11px 24px -4px rgba(4, 12, 8, 0.4), 0 4px 10px rgba(4, 12, 8, 0.24), 0 0 13px 0 rgba(4, 12, 8, 0.18);
+  --app-stack-paper: #efe4cd;
+  --app-stack-shadow: 0 6px 15px -3px rgba(4, 12, 8, 0.26), 0 2px 6px rgba(4, 12, 8, 0.16);
+  --app-stack-border: rgba(154, 118, 56, 0.34);
+  --app-paper-grain-opacity: 0.095;
+  --app-paper-grain-blend: multiply;
+  --app-text: #f8f4e8;
+  --app-text-muted: rgba(248, 244, 232, 0.76);
+  --app-context-text: #f0d37e;
+  --app-accent: #e5c158;
+  --app-accent-strong: #a67c18;
+  --app-border: #13221a;
+  --app-sidebar: #16261d;
+  --app-modal: #fdfbf5;
+  --app-modal-surface: #f3eee0;
+  --app-modal-border: #dfd6be;
+  --app-modal-text: #1a1814;
+  --app-modal-muted: #5e5648;
+  --app-button: #1f3b2c;
+  --app-button-text: #fdfaf0;
+  --app-fab-bg: #fdfaf0;
+  --app-fab-text: #1f3b2c;
+  --app-fab-border: #d4af47;
+  --app-fab-shadow: 0 8px 24px rgba(8, 18, 12, 0.45), 0 0 0 3px rgba(212, 175, 71, 0.24);
+  --app-karaoke-bg: rgba(212, 175, 55, 0.24);
+  --app-karaoke-underline: rgba(166, 124, 24, 0.78);
+  --context-shadow: 0 2px 6px rgba(6, 14, 10, 0.72);
+}
+
+/* 2. Warm Sandstone Parchment & Burnished Bronze-Gold */
+.theme-ivory {
+  --app-bg: #e2d7be;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #ede4cf 0%, #dfd3b8 60%, #cfc0a0 100%);
+  --app-pattern-opacity: 0.16;
+  --app-card: #faf3e4;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 254, 248, 0.72) 0%, rgba(248, 239, 218, 0.14) 62%, rgba(164, 122, 60, 0.12) 100%),
+    radial-gradient(circle at 14% 16%, rgba(164, 120, 54, 0.055) 0%, transparent 40%),
+    radial-gradient(circle at 86% 84%, rgba(152, 110, 46, 0.065) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 253, 245, 0.48) 0%, rgba(238, 224, 192, 0.12) 100%);
+  --app-card-text: #1e160d;
+  --app-card-muted: #6c5a44;
+  --app-card-inset-shadow: inset 0 0 24px rgba(140, 100, 44, 0.11), inset 0 0 7px rgba(106, 70, 24, 0.085), inset 0 1px 0 rgba(255, 254, 248, 0.8);
+  --app-card-shadow: 0 11px 23px -4px rgba(48, 34, 14, 0.2), 0 4px 9px rgba(48, 34, 14, 0.12), 0 0 11px 0 rgba(48, 34, 14, 0.08);
+  --app-stack-paper: #f1e7d2;
+  --app-stack-shadow: 0 6px 14px -4px rgba(48, 34, 14, 0.13), 0 2px 5px rgba(48, 34, 14, 0.08);
+  --app-stack-border: rgba(148, 110, 48, 0.31);
+  --app-paper-grain-opacity: 0.09;
+  --app-paper-grain-blend: multiply;
+  --app-text: #231d15;
+  --app-text-muted: #5c503f;
+  --app-context-text: #5b4114;
+  --app-accent: #8b621c;
+  --app-accent-strong: #734f12;
+  --app-border: #c5b493;
+  --app-sidebar: #e7dec8;
+  --app-modal: #fffdf7;
+  --app-modal-surface: #f3ecdc;
+  --app-modal-border: #ddd1b7;
+  --app-modal-text: #1e1913;
+  --app-modal-muted: #635746;
+  --app-button: #2f4a32;
+  --app-button-text: #fffdf7;
+  --app-fab-bg: #fffdf7;
+  --app-fab-text: #734f12;
+  --app-fab-border: #b88c32;
+  --app-fab-shadow: 0 8px 22px rgba(62, 46, 20, 0.22), 0 0 0 3px rgba(184, 140, 50, 0.2);
+  --app-karaoke-bg: rgba(184, 140, 50, 0.22);
+  --app-karaoke-underline: rgba(139, 98, 28, 0.78);
+  --context-shadow: 0 1px 2px rgba(255, 253, 245, 0.78);
+}
+
+/* 3. Ottoman Iznik Emerald-Teal & Champagne Gold */
+.theme-turquoise {
+  --app-bg: #08474c;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #0f646a 0%, #08474c 58%, #042c30 100%);
+  --app-pattern-opacity: 0.24;
+  --app-card: #f7f0e2;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 247, 0.68) 0%, rgba(246, 236, 215, 0.14) 62%, rgba(158, 120, 62, 0.12) 100%),
+    radial-gradient(circle at 12% 14%, rgba(162, 122, 58, 0.055) 0%, transparent 40%),
+    radial-gradient(circle at 88% 84%, rgba(146, 108, 48, 0.07) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 252, 244, 0.44) 0%, rgba(234, 218, 188, 0.12) 100%);
+  --app-card-text: #181711;
+  --app-card-muted: #625644;
+  --app-card-inset-shadow: inset 0 0 24px rgba(132, 96, 42, 0.115), inset 0 0 7px rgba(96, 64, 22, 0.088), inset 0 1px 0 rgba(255, 253, 247, 0.78);
+  --app-card-shadow: 0 11px 25px -4px rgba(1, 18, 22, 0.42), 0 4px 10px rgba(1, 18, 22, 0.26), 0 0 13px 0 rgba(1, 18, 22, 0.2);
+  --app-stack-paper: #eee3ce;
+  --app-stack-shadow: 0 6px 15px -3px rgba(1, 18, 22, 0.28), 0 2px 6px rgba(1, 18, 22, 0.17);
+  --app-stack-border: rgba(158, 122, 58, 0.34);
+  --app-paper-grain-opacity: 0.095;
+  --app-paper-grain-blend: multiply;
+  --app-text: #f2faf9;
+  --app-text-muted: rgba(229, 246, 244, 0.78);
+  --app-context-text: #f3d584;
+  --app-accent: #eac668;
+  --app-accent-strong: #0a5e63;
+  --app-border: #053338;
+  --app-sidebar: #06393e;
+  --app-modal: #fafdfb;
+  --app-modal-surface: #edf5f4;
+  --app-modal-border: #cde0df;
+  --app-modal-text: #122325;
+  --app-modal-muted: #486264;
+  --app-button: #0a585e;
+  --app-button-text: #fcfaf2;
+  --app-fab-bg: #fcfaf2;
+  --app-fab-text: #084f54;
+  --app-fab-border: #d8b24c;
+  --app-fab-shadow: 0 8px 24px rgba(2, 26, 30, 0.46), 0 0 0 3px rgba(216, 178, 76, 0.28);
+  --app-karaoke-bg: rgba(15, 118, 110, 0.16);
+  --app-karaoke-underline: rgba(10, 94, 99, 0.75);
+  --context-shadow: 0 2px 6px rgba(2, 22, 26, 0.74);
+}
+
+/* 4. Royal Persian Lapis & 24k Manuscript Gold */
+.theme-lapis {
+  --app-bg: #11254d;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #1c3a75 0%, #11254d 58%, #091530 100%);
+  --app-pattern-opacity: 0.24;
+  --app-card: #f8f1e4;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 248, 0.68) 0%, rgba(246, 237, 217, 0.14) 62%, rgba(162, 122, 64, 0.12) 100%),
+    radial-gradient(circle at 12% 14%, rgba(164, 124, 60, 0.055) 0%, transparent 40%),
+    radial-gradient(circle at 88% 84%, rgba(148, 110, 48, 0.07) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 252, 244, 0.44) 0%, rgba(235, 220, 190, 0.12) 100%);
+  --app-card-text: #181612;
+  --app-card-muted: #645746;
+  --app-card-inset-shadow: inset 0 0 24px rgba(134, 98, 44, 0.115), inset 0 0 7px rgba(98, 66, 24, 0.088), inset 0 1px 0 rgba(255, 253, 248, 0.78);
+  --app-card-shadow: 0 11px 25px -4px rgba(2, 8, 24, 0.44), 0 4px 10px rgba(2, 8, 24, 0.27), 0 0 14px 0 rgba(2, 8, 24, 0.21);
+  --app-stack-paper: #efe5d1;
+  --app-stack-shadow: 0 6px 15px -3px rgba(2, 8, 24, 0.3), 0 2px 6px rgba(2, 8, 24, 0.18);
+  --app-stack-border: rgba(162, 124, 60, 0.34);
+  --app-paper-grain-opacity: 0.095;
+  --app-paper-grain-blend: multiply;
+  --app-text: #f5f7fc;
+  --app-text-muted: rgba(228, 236, 250, 0.78);
+  --app-context-text: #f3d27a;
+  --app-accent: #ecc666;
+  --app-accent-strong: #183772;
+  --app-border: #0c1b3b;
+  --app-sidebar: #0d1d3d;
+  --app-modal: #fbfcff;
+  --app-modal-surface: #eef2fa;
+  --app-modal-border: #d1dbf0;
+  --app-modal-text: #141c2e;
+  --app-modal-muted: #4f5d7a;
+  --app-button: #163268;
+  --app-button-text: #fdfbf3;
+  --app-fab-bg: #fdfbf3;
+  --app-fab-text: #163268;
+  --app-fab-border: #ddb752;
+  --app-fab-shadow: 0 8px 24px rgba(4, 12, 32, 0.48), 0 0 0 3px rgba(221, 183, 82, 0.28);
+  --app-karaoke-bg: rgba(29, 77, 143, 0.15);
+  --app-karaoke-underline: rgba(24, 55, 114, 0.75);
+  --context-shadow: 0 2px 6px rgba(4, 10, 28, 0.76);
+}
+
+/* 5. Imperial Damascus Burgundy Leather & Honey Gold */
+.theme-burgundy {
+  --app-bg: #441525;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #612036 0%, #441525 58%, #280a15 100%);
+  --app-pattern-opacity: 0.24;
+  --app-card: #f7eee0;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 234, 212, 0.14) 62%, rgba(162, 116, 56, 0.125) 100%),
+    radial-gradient(circle at 12% 14%, rgba(166, 118, 56, 0.06) 0%, transparent 40%),
+    radial-gradient(circle at 88% 84%, rgba(150, 104, 46, 0.075) 0%, transparent 44%),
+    linear-gradient(165deg, rgba(255, 251, 242, 0.44) 0%, rgba(235, 216, 184, 0.12) 100%);
+  --app-card-text: #221412;
+  --app-card-muted: #6c5448;
+  --app-card-inset-shadow: inset 0 0 24px rgba(136, 92, 40, 0.125), inset 0 0 7px rgba(98, 60, 22, 0.09), inset 0 1px 0 rgba(255, 253, 246, 0.78);
+  --app-card-shadow: 0 11px 25px -4px rgba(18, 3, 8, 0.44), 0 4px 10px rgba(18, 3, 8, 0.27), 0 0 14px 0 rgba(18, 3, 8, 0.21);
+  --app-stack-paper: #eee2cc;
+  --app-stack-shadow: 0 6px 15px -3px rgba(18, 3, 8, 0.3), 0 2px 6px rgba(18, 3, 8, 0.18);
+  --app-stack-border: rgba(166, 122, 60, 0.34);
+  --app-paper-grain-opacity: 0.095;
+  --app-paper-grain-blend: multiply;
+  --app-text: #fcf4f0;
+  --app-text-muted: rgba(250, 232, 224, 0.78);
+  --app-context-text: #f5d382;
+  --app-accent: #edc56c;
+  --app-accent-strong: #6b1f38;
+  --app-border: #2e0d19;
+  --app-sidebar: #36101d;
+  --app-modal: #fffcf9;
+  --app-modal-surface: #f7eef0;
+  --app-modal-border: #e6d2d7;
+  --app-modal-text: #241419;
+  --app-modal-muted: #6d525a;
+  --app-button: #5d1b32;
+  --app-button-text: #fdfaf1;
+  --app-fab-bg: #fdfaf1;
+  --app-fab-text: #5d1b32;
+  --app-fab-border: #dfb758;
+  --app-fab-shadow: 0 8px 24px rgba(26, 5, 12, 0.48), 0 0 0 3px rgba(223, 183, 88, 0.28);
+  --app-karaoke-bg: rgba(180, 122, 32, 0.2);
+  --app-karaoke-underline: rgba(107, 31, 56, 0.72);
+  --context-shadow: 0 2px 6px rgba(22, 4, 10, 0.76);
+}
+
+/* 6. Illuminated Obsidian-Indigo Night & Warm Antique Gold */
+.theme-midnight {
+  --app-bg: #0b101d;
+  --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #162138 0%, #0c1220 58%, #060911 100%);
+  --app-pattern-opacity: 0.16;
+  --app-card: #161f33;
+  --app-card-sheen:
+    radial-gradient(ellipse 92% 84% at 50% 48%, rgba(246, 226, 182, 0.04) 0%, rgba(16, 24, 42, 0.08) 62%, rgba(4, 7, 15, 0.26) 100%),
+    radial-gradient(circle at 14% 16%, rgba(212, 171, 66, 0.035) 0%, transparent 40%),
+    radial-gradient(circle at 86% 84%, rgba(212, 171, 66, 0.03) 0%, transparent 44%);
+  --app-card-text: #f5eedb;
+  --app-card-muted: #a6aec2;
+  --app-card-inset-shadow: inset 0 0 24px rgba(0, 0, 0, 0.28), inset 0 0 8px rgba(212, 171, 66, 0.06), inset 0 1px 0 rgba(246, 222, 168, 0.09);
+  --app-card-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.38), 0 0 15px 0 rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(232, 193, 90, 0.14);
+  --app-stack-paper: #121a2b;
+  --app-stack-shadow: 0 7px 17px -3px rgba(0, 0, 0, 0.42), 0 2px 7px rgba(0, 0, 0, 0.26);
+  --app-stack-border: rgba(232, 193, 90, 0.22);
+  --app-paper-grain-opacity: 0.07;
+  --app-paper-grain-blend: soft-light;
+  --app-text: #f3eee0;
+  --app-text-muted: #9aa7be;
+  --app-context-text: #edd07a;
+  --app-accent: #e8c45e;
+  --app-accent-strong: #f0cd6e;
+  --app-border: #25334f;
+  --app-sidebar: #0e1524;
+  --app-modal: #11192a;
+  --app-modal-surface: #19243b;
+  --app-modal-border: #2a3958;
+  --app-modal-text: #f5f0e2;
+  --app-modal-muted: #9ca9c0;
+  --app-button: #c99d2e;
+  --app-button-text: #0d1322;
+  --app-fab-bg: #182338;
+  --app-fab-text: #f0cd6e;
+  --app-fab-border: #d4ab42;
+  --app-fab-shadow: 0 8px 26px rgba(0, 0, 0, 0.65), 0 0 0 3px rgba(212, 171, 66, 0.24);
+  --app-karaoke-bg: rgba(232, 196, 94, 0.22);
+  --app-karaoke-underline: rgba(240, 205, 110, 0.85);
+  --context-shadow: 0 2px 8px rgba(0, 0, 0, 0.86);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  background-color: var(--app-bg);
+  color: var(--app-text);
+  direction: rtl;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-quran {
+  font-family: var(--font-quran);
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+}
+
+.font-amiri {
+  font-family: var(--font-amiri);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Harmonized word-by-word karaoke highlight inside segment card (zero layout shift vs plain text) */
+.audio-word-token {
+  display: inline;
+  padding: 0;
+  border-radius: 0.2em;
+  transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+}
+
+.audio-word-active {
+  background-color: var(--app-karaoke-bg);
+  box-shadow: 0 0 0 0.08em var(--app-karaoke-bg), inset 0 -2px 0 var(--app-karaoke-underline);
+}
+
+/* Tajweed Colors (Light / Parchment Cards — deep harmonious manuscript pigments) */
+tajweed.ham_wasl, .ham_wasl { color: #8c877d; }
+tajweed.laam_shamsiyah, .laam_shamsiyah { color: #8c877d; }
+tajweed.slnt, .slnt { color: #8c877d; }
+tajweed.madda_normal, .madda_normal { color: #8e24aa; }
+tajweed.madda_permissible, .madda_permissible { color: #c2185b; }
+tajweed.madda_necessary, .madda_necessary { color: #7b0d42; }
+tajweed.madda_obligatory, .madda_obligatory { color: #b71c1c; }
+tajweed.qalqalah, .qalqalah { color: #1558b0; }
+tajweed.ikhafa_shafawi, .ikhafa_shafawi { color: #d84315; }
+tajweed.ikhafa, .ikhafa { color: #e65100; }
+tajweed.idgham_shafawi, .idgham_shafawi { color: #1f7a3e; }
+tajweed.iqlab, .iqlab { color: #007985; }
+tajweed.idgham_ghunnah, .idgham_ghunnah { color: #166534; }
+tajweed.idgham_wo_ghunnah, .idgham_wo_ghunnah { color: #546e7a; }
+tajweed.idgham_mutajanisayn, .idgham_mutajanisayn { color: #546e7a; }
+tajweed.idgham_mutaqaribayn, .idgham_mutaqaribayn { color: #546e7a; }
+tajweed.ghunnah, .ghunnah { color: #1f7a3e; }
+
+/* Midnight theme luminous Tajweed overrides for high contrast on dark indigo cards */
+.theme-midnight tajweed.ham_wasl, .theme-midnight .ham_wasl { color: #94a3b8; }
+.theme-midnight tajweed.laam_shamsiyah, .theme-midnight .laam_shamsiyah { color: #94a3b8; }
+.theme-midnight tajweed.slnt, .theme-midnight .slnt { color: #94a3b8; }
+.theme-midnight tajweed.madda_normal, .theme-midnight .madda_normal { color: #e091f5; }
+.theme-midnight tajweed.madda_permissible, .theme-midnight .madda_permissible { color: #f472b6; }
+.theme-midnight tajweed.madda_necessary, .theme-midnight .madda_necessary { color: #fb7185; }
+.theme-midnight tajweed.madda_obligatory, .theme-midnight .madda_obligatory { color: #f87171; }
+.theme-midnight tajweed.qalqalah, .theme-midnight .qalqalah { color: #60a5fa; }
+.theme-midnight tajweed.ikhafa_shafawi, .theme-midnight .ikhafa_shafawi { color: #fb923c; }
+.theme-midnight tajweed.ikhafa, .theme-midnight .ikhafa { color: #fdba74; }
+.theme-midnight tajweed.idgham_shafawi, .theme-midnight .idgham_shafawi { color: #4ade80; }
+.theme-midnight tajweed.iqlab, .theme-midnight .iqlab { color: #22d3ee; }
+.theme-midnight tajweed.idgham_ghunnah, .theme-midnight .idgham_ghunnah { color: #34d399; }
+.theme-midnight tajweed.idgham_wo_ghunnah, .theme-midnight .idgham_wo_ghunnah { color: #94a3b8; }
+.theme-midnight tajweed.idgham_mutajanisayn, .theme-midnight .idgham_mutajanisayn { color: #94a3b8; }
+.theme-midnight tajweed.idgham_mutaqaribayn, .theme-midnight .idgham_mutaqaribayn { color: #94a3b8; }
+.theme-midnight tajweed.ghunnah, .theme-midnight .ghunnah { color: #4ade80; }
+
+/* Perspective helpers for 3D word card flip */
+.perspective-1000 {
+  perspective: 1000px;
+}
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* Authentic Antique Manuscript Paper Surface (GPU-friendly tactile grain + aged edge patina) */
+.parchment-card {
+  contain: layout paint;
+}
+
+.parchment-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--app-paper-grain-opacity, 0.095);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0.52 0 0 0 0.08  0 0.42 0 0 0.05  0 0 0.25 0 0.01  0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23p)'/%3E%3C/svg%3E"),
+    repeating-linear-gradient(
+      0deg,
+      rgba(130, 92, 38, 0.014) 0px,
+      rgba(130, 92, 38, 0.014) 1px,
+      transparent 1px,
+      transparent 9px
+    );
+  background-size: 128px 128px, 100% 9px;
+}
+
+.parchment-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: var(--app-card-inset-shadow);
+}

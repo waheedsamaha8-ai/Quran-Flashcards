@@ -1,0 +1,146 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTheme(t) {
+      return t is string && t.size() <= 32 &&
+        t in ['olive', 'ivory', 'turquoise', 'lapis', 'burgundy', 'midnight'];
+    }
+
+    function isValidTodayMap(m) {
+      return m is map
+        && m.keys().hasAll(['dateKey', 'reviewedCount', 'correctCount', 'incorrectCount'])
+        && m.keys().hasOnly(['dateKey', 'reviewedCount', 'correctCount', 'incorrectCount'])
+        && m.dateKey is string && m.dateKey.size() <= 20
+        && m.reviewedCount is int && m.reviewedCount >= 0 && m.reviewedCount <= 100000
+        && m.correctCount is int && m.correctCount >= 0 && m.correctCount <= 100000
+        && m.incorrectCount is int && m.incorrectCount >= 0 && m.incorrectCount <= 100000;
+    }
+
+    function isValidUserSyncDoc(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dailyGoal',
+          'streakDays',
+          'lastActiveDate',
+          'totalMasteredCards',
+          'theme',
+          'ornamentStyle',
+          'today',
+          'srsQueue',
+          'srsGroups',
+          'completedGroupsCount',
+          'surahProgress',
+          'ayahNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'dailyGoal',
+          'streakDays',
+          'lastActiveDate',
+          'totalMasteredCards',
+          'theme',
+          'ornamentStyle',
+          'today',
+          'srsQueue',
+          'srsGroups',
+          'completedGroupsCount',
+          'surahProgress',
+          'ayahNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && data.dailyGoal is int && data.dailyGoal >= 1 && data.dailyGoal <= 500
+        && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000
+        && data.lastActiveDate is string && data.lastActiveDate.size() <= 20
+        && data.totalMasteredCards is int && data.totalMasteredCards >= 0 && data.totalMasteredCards <= 1000000
+        && isValidTheme(data.theme)
+        && data.ornamentStyle is string && data.ornamentStyle.size() >= 1 && data.ornamentStyle.size() <= 40
+        && isValidTodayMap(data.today)
+        && data.srsQueue is map && data.srsQueue.size() <= 400
+        && data.srsGroups is map && data.srsGroups.size() <= 250
+        && data.completedGroupsCount is map && data.completedGroupsCount.size() <= 300
+        && data.surahProgress is map && data.surahProgress.size() <= 114
+        && data.ayahNotes is map && data.ayahNotes.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private per-user memorization sync document
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSyncDoc(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSyncDoc(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'dailyGoal',
+          'streakDays',
+          'lastActiveDate',
+          'totalMasteredCards',
+          'theme',
+          'ornamentStyle',
+          'today',
+          'srsQueue',
+          'srsGroups',
+          'completedGroupsCount',
+          'surahProgress',
+          'ayahNotes',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+    }
+  }
+}

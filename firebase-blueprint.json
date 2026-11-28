@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "UserMemorizationSync": {
+      "title": "UserMemorizationSync",
+      "description": "Private per-user cloud synchronization document storing Quran memorization progress, SRS queue, daily wird, personal ayah notes, and display preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user (immutable)."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name shown in the sync header."
+        },
+        "dailyGoal": {
+          "type": "number",
+          "description": "Daily memorization card goal (1 to 500)."
+        },
+        "streakDays": {
+          "type": "number",
+          "description": "Consecutive active days count."
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "YYYY-MM-DD date string of last active session or empty string."
+        },
+        "totalMasteredCards": {
+          "type": "number",
+          "description": "Cumulative count of mastered cards."
+        },
+        "theme": {
+          "type": "string",
+          "maxLength": 32,
+          "enum": ["olive", "ivory", "turquoise", "lapis", "burgundy", "midnight"],
+          "description": "Selected visual theme."
+        },
+        "ornamentStyle": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Selected Mushaf ornament identifier."
+        },
+        "today": {
+          "type": "object",
+          "description": "Daily review statistics map."
+        },
+        "srsQueue": {
+          "type": "object",
+          "description": "Spaced repetition card queue keyed by card ID."
+        },
+        "srsGroups": {
+          "type": "object",
+          "description": "Spaced repetition mastered group schedule."
+        },
+        "completedGroupsCount": {
+          "type": "object",
+          "description": "Completed groups count per surah/mode key."
+        },
+        "surahProgress": {
+          "type": "object",
+          "description": "Mastered and weak ayah progress keyed by surah ID."
+        },
+        "ayahNotes": {
+          "type": "object",
+          "description": "Personal memorization notes and mental links keyed by surahId_ayahNumber."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "dailyGoal",
+        "streakDays",
+        "lastActiveDate",
+        "totalMasteredCards",
+        "theme",
+        "ornamentStyle",
+        "today",
+        "srsQueue",
+        "srsGroups",
+        "completedGroupsCount",
+        "surahProgress",
+        "ayahNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserMemorizationSync" },
+      "description": "Private memorization backup and cross-device sync document owned strictly by the authenticated user."
+    }
+  }
+}
