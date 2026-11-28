@@ -1211,6 +1211,41 @@ export const getCachedMirBlobUrl = (surahId: number, ayahNumber: number): string
   );
 };
 
+const MIR_FETCH_TIMEOUT_MS = 7500;
+
+const fetchArrayBufferWithTimeout = async (
+  url: string,
+  timeoutMs: number = MIR_FETCH_TIMEOUT_MS
+): Promise<ArrayBuffer | null> => {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller
+    ? window.setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors
+        }
+      }, timeoutMs)
+    : null;
+
+  try {
+    const response = await fetch(url, {
+      mode: 'cors',
+      signal: controller?.signal,
+    });
+    if (!response.ok) return null;
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength < 1024) return null;
+    return arrayBuffer;
+  } catch {
+    return null;
+  } finally {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+  }
+};
+
 /**
  * Ensures the raw MP3 Blob URL for a given verse is loaded in memory without running waveform
  * decoding. Used for instant cross-Ayah playback when a repaired chunk plays from a neighbor MP3.
@@ -1229,10 +1264,8 @@ export const ensureMirVerseBlobUrl = async (
   const task = (async (): Promise<string | null> => {
     try {
       const url = getMirMohammadiVerseUrl(surahId, ayahNumber);
-      const response = await fetch(url, { mode: 'cors' });
-      if (!response.ok) return null;
-      const arrayBuffer = await response.arrayBuffer();
-      if (arrayBuffer.byteLength < 1024) return null;
+      const arrayBuffer = await fetchArrayBufferWithTimeout(url, 6500);
+      if (!arrayBuffer) return null;
       const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
       rawBlobUrlCache.set(key, blobUrl);
       return blobUrl;
@@ -1265,11 +1298,8 @@ const fetchAndDecodeMirVerse = async (
   const task = (async (): Promise<RawDecodedMirVerse | null> => {
     try {
       const url = getMirMohammadiVerseUrl(surahId, ayahNumber);
-      const response = await fetch(url, { mode: 'cors' });
-      if (!response.ok) return null;
-
-      const arrayBuffer = await response.arrayBuffer();
-      if (arrayBuffer.byteLength < 1024) return null;
+      const arrayBuffer = await fetchArrayBufferWithTimeout(url, MIR_FETCH_TIMEOUT_MS);
+      if (!arrayBuffer) return null;
 
       const existingBlob = rawBlobUrlCache.get(key);
       const blobUrl =

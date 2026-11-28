@@ -36,7 +36,7 @@ const PWAInstallButton: React.FC = () => {
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <img
-            src="/pwa-192x192.png"
+            src="./pwa-192x192.png"
             alt="أيقونة التطبيق"
             referrerPolicy="no-referrer"
             className="w-11 h-11 rounded-xl shadow-md border shrink-0 object-cover"
@@ -85,7 +85,7 @@ const PWAInstallButton: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <img
-                  src="/pwa-192x192.png"
+                  src="./pwa-192x192.png"
                   alt="أيقونة التطبيق"
                   referrerPolicy="no-referrer"
                   className="w-10 h-10 rounded-xl border shadow-sm object-cover"

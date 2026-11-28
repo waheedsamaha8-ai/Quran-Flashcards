@@ -551,6 +551,10 @@ export default function App() {
   const modalAudioRef = useRef<HTMLAudioElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const segmentEndTimerRef = useRef<number | null>(null);
+  const loadWatchdogTimerRef = useRef<number | null>(null);
+  const seekSettleTimerRef = useRef<number | null>(null);
+  const stallWatchdogIntervalRef = useRef<number | null>(null);
+  const playRetryTimerRef = useRef<number | null>(null);
   const resumePlaybackRafRef = useRef<(() => void) | null>(null);
   const pendingJumpAyahRef = useRef<number | null>(null);
   const pendingJumpPageRef = useRef<number | null>(null);
@@ -580,6 +584,7 @@ export default function App() {
     seekReady: boolean;
     fallback?: { url: string; startTime: number; endTime: number };
     usedFallback?: boolean;
+    recoveryAttempts?: number;
   } | null>(null);
 
   // Spaced-repetition memorization profile (strictly separated per mode: 'word' vs 'segment')
@@ -1507,10 +1512,30 @@ export default function App() {
   // Token to cancel stale async word audio loads when user swipes rapidly
   const wordPlayTokenRef = useRef(0);
 
+  const clearPlaybackWatchdogs = useCallback(() => {
+    if (loadWatchdogTimerRef.current !== null) {
+      window.clearTimeout(loadWatchdogTimerRef.current);
+      loadWatchdogTimerRef.current = null;
+    }
+    if (seekSettleTimerRef.current !== null) {
+      window.clearTimeout(seekSettleTimerRef.current);
+      seekSettleTimerRef.current = null;
+    }
+    if (stallWatchdogIntervalRef.current !== null) {
+      window.clearInterval(stallWatchdogIntervalRef.current);
+      stallWatchdogIntervalRef.current = null;
+    }
+    if (playRetryTimerRef.current !== null) {
+      window.clearTimeout(playRetryTimerRef.current);
+      playRetryTimerRef.current = null;
+    }
+  }, []);
+
   // Stop audio cleanly with a micro fade-out so stopping never clicks or pops
   const stopAudio = useCallback(() => {
     cancelForwardGlide();
     wordPlayTokenRef.current += 1;
+    clearPlaybackWatchdogs();
     if (rafIdRef.current !== null) {
       window.cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
@@ -1521,6 +1546,14 @@ export default function App() {
     }
     resumePlaybackRafRef.current = null;
     if (audioRef.current) {
+      audioRef.current.onloadedmetadata = null;
+      audioRef.current.oncanplay = null;
+      audioRef.current.onseeked = null;
+      audioRef.current.onwaiting = null;
+      audioRef.current.onstalled = null;
+      audioRef.current.ontimeupdate = null;
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
       fadeOutAndPauseAudio(audioRef.current, 0.016);
     }
     playbackSessionRef.current = null;
@@ -1528,7 +1561,7 @@ export default function App() {
     setActiveWordIndex(-1);
     setAudioProgress(0);
     setCurrentRepeatNum(1);
-  }, [cancelForwardGlide]);
+  }, [cancelForwardGlide, clearPlaybackWatchdogs]);
 
   // Keep latest refs for audio auto-advance / repeat handlers
   const repeatTargetRef = useRef(repeatTarget);
@@ -1619,6 +1652,7 @@ export default function App() {
         seekReady: safeStart === 0 && safeEnd >= 9000,
         fallback: resolvedFallback,
         usedFallback: false,
+        recoveryAttempts: 0,
       };
       playbackSessionRef.current = sessionObj;
       setCurrentRepeatNum(1);
@@ -1638,6 +1672,7 @@ export default function App() {
           rafIdRef.current = null;
         }
         clearSegmentEndTimer();
+        clearPlaybackWatchdogs();
         resumePlaybackRafRef.current = null;
       };
 
@@ -1673,6 +1708,48 @@ export default function App() {
         return true;
       };
 
+      // Clean unblocking exit if both primary source and fallback fail completely
+      const handleUnrecoverableAudioFailure = () => {
+        if (playbackSessionRef.current !== sessionObj) return;
+        stopRaf();
+        audio.onloadedmetadata = null;
+        audio.oncanplay = null;
+        audio.onseeked = null;
+        audio.onwaiting = null;
+        audio.onstalled = null;
+        audio.pause();
+        setIsPlaying(false);
+        if (cumulativeLoopRef.current.active && !cumulativeLoopRef.current.isPaused) {
+          if (cumulativeDelayTimerRef.current !== null) {
+            window.clearTimeout(cumulativeDelayTimerRef.current);
+          }
+          cumulativeDelayTimerRef.current = window.setTimeout(() => {
+            cumulativeDelayTimerRef.current = null;
+            if (cumulativeLoopRef.current.active && !cumulativeLoopRef.current.isPaused) {
+              advanceCumulativeRef.current(cardIndex);
+            }
+          }, 300);
+        } else if (
+          masteryLoopRef.current.phase === 'page_auto_listen' &&
+          !masteryLoopRef.current.isListenPaused
+        ) {
+          if (pageAutoListenTimerRef.current !== null) {
+            window.clearTimeout(pageAutoListenTimerRef.current);
+          }
+          pageAutoListenTimerRef.current = window.setTimeout(() => {
+            pageAutoListenTimerRef.current = null;
+            if (
+              masteryLoopRef.current.phase === 'page_auto_listen' &&
+              !masteryLoopRef.current.isListenPaused
+            ) {
+              advancePageAutoListenRef.current(cardIndex);
+            }
+          }, 320);
+        } else if (!triggerDeferredMasteryRewindIfPending(200)) {
+          triggerDeferredSrsIfPending(240);
+        }
+      };
+
       // Background-safe precision end-of-segment timer:
       // requestAnimationFrame pauses at 0fps when the mobile screen locks or tab backgrounds,
       // so this timer guarantees exact segment transitions even with the phone locked.
@@ -1703,6 +1780,71 @@ export default function App() {
             scheduleSegmentEndTimer();
           }
         }, waitMs);
+      };
+
+      const startStallWatchdog = () => {
+        if (stallWatchdogIntervalRef.current !== null) {
+          window.clearInterval(stallWatchdogIntervalRef.current);
+          stallWatchdogIntervalRef.current = null;
+        }
+        let lastObservedTime = audio.currentTime;
+        let stalledTicks = 0;
+
+        stallWatchdogIntervalRef.current = window.setInterval(() => {
+          const activeSession = playbackSessionRef.current;
+          if (!activeSession || activeSession !== sessionObj) {
+            if (stallWatchdogIntervalRef.current !== null) {
+              window.clearInterval(stallWatchdogIntervalRef.current);
+              stallWatchdogIntervalRef.current = null;
+            }
+            return;
+          }
+          if (audio.paused) return;
+
+          const curTime = audio.currentTime;
+          const hasFiniteDur = Number.isFinite(audio.duration) && audio.duration > 0;
+          const effectiveEnd =
+            activeSession.endTime < 9000
+              ? activeSession.endTime
+              : hasFiniteDur
+                ? audio.duration
+                : 9999;
+
+          // If playback already reached end of clip/file and ended/timeupdate missed it, finish cleanly
+          if (activeSession.seekReady && effectiveEnd < 9000 && curTime >= effectiveEnd - 0.05) {
+            handleClipFinished();
+            return;
+          }
+
+          if (Math.abs(curTime - lastObservedTime) >= 0.03) {
+            lastObservedTime = curTime;
+            stalledTicks = 0;
+            return;
+          }
+
+          stalledTicks += 1;
+          // At ~2.0s of zero time progression: nudge playback & resume AudioContext
+          if (stalledTicks === 2) {
+            resumeAudioContextIfNeeded();
+            rampAudioEnvelopeIn(audio, 0.015);
+            try {
+              const nudgeTarget = Math.max(activeSession.startTime, curTime);
+              if (audio.readyState >= 2) {
+                audio.currentTime = nudgeTarget;
+              }
+              audio.play().catch(() => {});
+            } catch {
+              // Ignore nudge error; next tick will reload/fallback
+            }
+            return;
+          }
+
+          // At ~4.5s of persistent stall: force reload once or switch seamlessly to fallback
+          if (stalledTicks >= 5) {
+            stalledTicks = 0;
+            recoverOrFallback(Math.max(activeSession.startTime, curTime));
+          }
+        }, 900);
       };
 
       const handleClipFinished = () => {
@@ -1737,23 +1879,49 @@ export default function App() {
           session.seekReady = false;
           setCurrentRepeatNum(session.repeatCount);
           muteAudioEnvelopeForSeek(audio);
-          audio.onseeked = () => {
+          const settleRepeatSeek = () => {
+            if (seekSettleTimerRef.current !== null) {
+              window.clearTimeout(seekSettleTimerRef.current);
+              seekSettleTimerRef.current = null;
+            }
             if (playbackSessionRef.current === session) {
               session.seekReady = true;
               rampAudioEnvelopeIn(audio, 0.016);
               scheduleSegmentEndTimer();
             }
           };
-          audio.currentTime = session.startTime;
+          audio.onseeked = settleRepeatSeek;
+          if (seekSettleTimerRef.current !== null) {
+            window.clearTimeout(seekSettleTimerRef.current);
+          }
+          seekSettleTimerRef.current = window.setTimeout(settleRepeatSeek, 450);
+          try {
+            audio.currentTime = session.startTime;
+          } catch {
+            settleRepeatSeek();
+          }
           audio.playbackRate = playbackRateRef.current;
           audio
             .play()
             .then(() => {
               if (playbackSessionRef.current === session) {
                 scheduleSegmentEndTimer();
+                startStallWatchdog();
+                if (rafIdRef.current === null) {
+                  rafIdRef.current = window.requestAnimationFrame(syncPlaybackFrame);
+                }
               }
             })
-            .catch(() => setIsPlaying(false));
+            .catch((err: unknown) => {
+              if (playbackSessionRef.current !== session) return;
+              const errName = err instanceof Error ? err.name : '';
+              if (errName === 'NotAllowedError') {
+                stopRaf();
+                setIsPlaying(false);
+              } else {
+                recoverOrFallback(session.startTime);
+              }
+            });
           return;
         }
 
@@ -1819,8 +1987,9 @@ export default function App() {
       ): boolean => {
         if (audio.seeking) return false;
         if (!session.seekReady) {
-          // Accept seek as settled once currentTime lands near startTime (never prematurely end on stale timestamp)
-          if (Math.abs(now - session.startTime) <= 0.35) {
+          // Accept seek as settled once currentTime lands within the target clip window
+          // (handles VBR MP3 frame seeks that land slightly past startTime without deadlocking)
+          if (now >= session.startTime - 0.35 && now <= session.endTime + 0.5) {
             session.seekReady = true;
           } else {
             return false;
@@ -1868,29 +2037,121 @@ export default function App() {
         rafIdRef.current = window.requestAnimationFrame(syncPlaybackFrame);
       };
 
-      const startPlayback = (targetStart: number) => {
+      const loadSourceWithWatchdog = (targetUrl: string, targetStart: number) => {
+        if (playbackSessionRef.current !== sessionObj) return;
+        clearPlaybackWatchdogs();
+        audio.onloadedmetadata = null;
+        audio.oncanplay = null;
+
+        let started = false;
+        const beginOnce = () => {
+          if (started || playbackSessionRef.current !== sessionObj) return;
+          started = true;
+          audio.onloadedmetadata = null;
+          audio.oncanplay = null;
+          if (loadWatchdogTimerRef.current !== null) {
+            window.clearTimeout(loadWatchdogTimerRef.current);
+            loadWatchdogTimerRef.current = null;
+          }
+          startPlayback(targetStart);
+        };
+
+        audio.src = targetUrl;
+        audio.onloadedmetadata = beginOnce;
+        audio.oncanplay = beginOnce;
+        audio.load();
+
+        // If browser already resolved cached/blob metadata synchronously, start immediately
+        if (audio.readyState >= 1) {
+          beginOnce();
+          return;
+        }
+
+        // Load watchdog: never let a silent network drop or stalled TCP socket freeze the card
+        loadWatchdogTimerRef.current = window.setTimeout(() => {
+          loadWatchdogTimerRef.current = null;
+          if (started || playbackSessionRef.current !== sessionObj) return;
+          audio.onloadedmetadata = null;
+          audio.oncanplay = null;
+          recoverOrFallback(targetStart);
+        }, 4500);
+      };
+
+      const recoverOrFallback = (resumeFromTime?: number) => {
+        const session = playbackSessionRef.current;
+        if (!session || session !== sessionObj) return;
+
+        // First attempt: clean reload of current source (fixes transient HTTP range/socket stalls)
+        const attempts = session.recoveryAttempts ?? 0;
+        if (attempts < 1 && !session.usedFallback) {
+          session.recoveryAttempts = attempts + 1;
+          const retryStart =
+            resumeFromTime !== undefined && resumeFromTime >= session.startTime
+              ? resumeFromTime
+              : session.startTime;
+          const isBlobOrLocal =
+            session.url.startsWith('blob:') || session.url.startsWith('/');
+          const retryUrl = isBlobOrLocal
+            ? session.url
+            : `${session.url}${session.url.includes('?') ? '&' : '?'}_r=${Date.now()}`;
+          loadSourceWithWatchdog(retryUrl, retryStart);
+          return;
+        }
+
+        // Second attempt: switch seamlessly to fallback audio source if available
+        if (!session.usedFallback && session.fallback) {
+          session.usedFallback = true;
+          session.recoveryAttempts = 0;
+          session.url = session.fallback.url;
+          session.startTime = session.fallback.startTime;
+          session.endTime = session.fallback.endTime;
+          session.seekReady = false;
+          loadSourceWithWatchdog(session.fallback.url, session.fallback.startTime);
+          return;
+        }
+
+        // Final fallback: never leave the card stuck in a frozen loading/playing state
+        handleUnrecoverableAudioFailure();
+      };
+
+      const startPlayback = (targetStart: number, isPlayRetry = false) => {
         if (playbackSessionRef.current !== sessionObj) return;
         stopRaf();
         cancelPendingFadePause(audio);
+        resumeAudioContextIfNeeded();
         audio.playbackRate = playbackRateRef.current;
 
+        // Clamp targetStart safely within known finite duration so seeking never deadlocks past EOF
+        const clampedTargetStart =
+          Number.isFinite(audio.duration) && audio.duration > 0.2
+            ? Math.min(targetStart, Math.max(0, audio.duration - 0.15))
+            : targetStart;
+
         const needsSeek =
-          audio.readyState >= 1 && Math.abs(audio.currentTime - targetStart) > 0.05;
+          audio.readyState >= 1 && Math.abs(audio.currentTime - clampedTargetStart) > 0.05;
+
         if (needsSeek) {
           sessionObj.seekReady = false;
           // Mute cleanly BEFORE seeking, then open smoothly AFTER seek finishes -> zero seek clicks!
           muteAudioEnvelopeForSeek(audio);
-          audio.onseeked = () => {
+          const settleSeek = () => {
+            if (seekSettleTimerRef.current !== null) {
+              window.clearTimeout(seekSettleTimerRef.current);
+              seekSettleTimerRef.current = null;
+            }
             if (playbackSessionRef.current === sessionObj) {
               sessionObj.seekReady = true;
               rampAudioEnvelopeIn(audio, 0.018);
               scheduleSegmentEndTimer();
             }
           };
+          audio.onseeked = settleSeek;
+          // Failsafe: if browser drops `seeked` on a remote MP3 range request, unmute & settle cleanly
+          seekSettleTimerRef.current = window.setTimeout(settleSeek, 450);
           try {
-            audio.currentTime = targetStart;
+            audio.currentTime = clampedTargetStart;
           } catch {
-            // Will seek once metadata is ready
+            settleSeek();
           }
         } else {
           sessionObj.seekReady = true;
@@ -1901,12 +2162,22 @@ export default function App() {
           .play()
           .then(() => {
             if (playbackSessionRef.current !== sessionObj) return;
+            if (loadWatchdogTimerRef.current !== null && audio.readyState >= 2) {
+              window.clearTimeout(loadWatchdogTimerRef.current);
+              loadWatchdogTimerRef.current = null;
+            }
             if (!needsSeek || sessionObj.seekReady) {
-              rampAudioEnvelopeIn(audio, isMirAudio || targetStart > 0.05 ? 0.018 : 0.012);
+              rampAudioEnvelopeIn(audio, isMirAudio || clampedTargetStart > 0.05 ? 0.018 : 0.012);
             }
             setIsPlaying(true);
-            stopRaf();
+            if (rafIdRef.current !== null) {
+              window.cancelAnimationFrame(rafIdRef.current);
+              rafIdRef.current = null;
+            }
+            clearSegmentEndTimer();
             scheduleSegmentEndTimer();
+            startStallWatchdog();
+
             const segDur =
               sessionObj.endTime < 9000
                 ? Math.max(0.2, sessionObj.endTime - sessionObj.startTime)
@@ -1933,8 +2204,27 @@ export default function App() {
             };
             rafIdRef.current = window.requestAnimationFrame(syncPlaybackFrame);
           })
-          .catch(() => {
-            // Ignore AbortError when user rapidly swipes to next word
+          .catch((err: unknown) => {
+            if (playbackSessionRef.current !== sessionObj) return;
+            const errName = err instanceof Error ? err.name : '';
+            if (errName === 'NotAllowedError') {
+              // Autoplay blocked without gesture: show paused cleanly so user tap plays immediately
+              stopRaf();
+              setIsPlaying(false);
+              return;
+            }
+            if (errName === 'AbortError' && !isPlayRetry) {
+              // Transient pause/play same-tick race on active session: retry once cleanly
+              playRetryTimerRef.current = window.setTimeout(() => {
+                playRetryTimerRef.current = null;
+                if (playbackSessionRef.current === sessionObj) {
+                  startPlayback(clampedTargetStart, true);
+                }
+              }, 70);
+              return;
+            }
+            // Any other playback failure (NotSupportedError, stalled decode, etc.): auto-recover or fallback
+            recoverOrFallback(clampedTargetStart);
           });
       };
 
@@ -1950,89 +2240,70 @@ export default function App() {
         }
       };
 
+      audio.onwaiting = () => {
+        if (playbackSessionRef.current !== sessionObj || audio.paused) return;
+        // Ensure stall watchdog is running without resetting its stall counter on repeated waiting events
+        if (stallWatchdogIntervalRef.current === null) {
+          startStallWatchdog();
+        }
+      };
+
+      audio.onstalled = () => {
+        if (playbackSessionRef.current !== sessionObj || audio.paused) return;
+        if (stallWatchdogIntervalRef.current === null) {
+          startStallWatchdog();
+        }
+      };
+
       audio.onended = () => {
         handleClipFinished();
       };
 
       audio.onerror = () => {
-        const session = playbackSessionRef.current;
-        if (session && session === sessionObj && !session.usedFallback && session.fallback) {
-          session.usedFallback = true;
-          session.url = session.fallback.url;
-          session.startTime = session.fallback.startTime;
-          session.endTime = session.fallback.endTime;
-          session.seekReady = false;
-          audio.src = session.fallback.url;
-          audio.onloadedmetadata = () => {
-            audio.onloadedmetadata = null;
-            startPlayback(session.startTime);
-          };
-          audio.load();
-        } else {
-          stopRaf();
-          setIsPlaying(false);
-          if (cumulativeLoopRef.current.active && !cumulativeLoopRef.current.isPaused) {
-            if (cumulativeDelayTimerRef.current !== null) {
-              window.clearTimeout(cumulativeDelayTimerRef.current);
-            }
-            cumulativeDelayTimerRef.current = window.setTimeout(() => {
-              cumulativeDelayTimerRef.current = null;
-              if (cumulativeLoopRef.current.active && !cumulativeLoopRef.current.isPaused) {
-                advanceCumulativeRef.current(cardIndex);
-              }
-            }, 300);
-          } else if (
-            masteryLoopRef.current.phase === 'page_auto_listen' &&
-            !masteryLoopRef.current.isListenPaused
-          ) {
-            if (pageAutoListenTimerRef.current !== null) {
-              window.clearTimeout(pageAutoListenTimerRef.current);
-            }
-            pageAutoListenTimerRef.current = window.setTimeout(() => {
-              pageAutoListenTimerRef.current = null;
-              if (
-                masteryLoopRef.current.phase === 'page_auto_listen' &&
-                !masteryLoopRef.current.isListenPaused
-              ) {
-                advancePageAutoListenRef.current(cardIndex);
-              }
-            }, 320);
-          } else if (!triggerDeferredMasteryRewindIfPending(200)) {
-            triggerDeferredSrsIfPending(240);
-          }
-        }
+        if (playbackSessionRef.current !== sessionObj) return;
+        recoverOrFallback(sessionObj.startTime);
       };
 
       stopRaf();
       cancelPendingFadePause(audio);
       audio.onloadedmetadata = null;
+      audio.oncanplay = null;
       audio.onseeked = null;
       muteAudioEnvelopeForSeek(audio);
-      const isSameSource = audio.src === url;
+
+      // Only reuse the current <audio> element in-place if the URL matches AND metadata is genuinely loaded without error
+      const isReusableSameSource =
+        audio.src === url && audio.readyState >= 1 && !audio.error;
       const isHidden = typeof document !== 'undefined' && document.hidden;
-      // When switching segments within the SAME audio file while locked/backgrounded,
+
+      // When switching segments within the SAME healthy audio file while locked/backgrounded,
       // skip pausing so the mobile OS audio session stays 100% uninterrupted!
-      if (!isSameSource || !isHidden) {
+      if (!isReusableSameSource || !isHidden) {
         audio.pause();
       }
-      if (!isSameSource) {
-        audio.src = url;
+      if (!isReusableSameSource) {
         if (safeStart === 0 && safeEnd >= 9000) {
-          // Standalone Word-by-Word recorded Quran MP3: play directly inside user gesture
-          audio.onloadedmetadata = null;
+          // Standalone Word-by-Word recorded Quran MP3: play directly inside user gesture with load watchdog
+          audio.src = url;
           startPlayback(0);
+          loadWatchdogTimerRef.current = window.setTimeout(() => {
+            loadWatchdogTimerRef.current = null;
+            if (
+              playbackSessionRef.current === sessionObj &&
+              audio.readyState < 2 &&
+              audio.currentTime === 0
+            ) {
+              recoverOrFallback(0);
+            }
+          }, 4500);
         } else {
-          audio.onloadedmetadata = () => {
-            audio.onloadedmetadata = null;
-            startPlayback(safeStart);
-          };
-          audio.load();
+          loadSourceWithWatchdog(url, safeStart);
         }
       } else {
         startPlayback(safeStart);
       }
     },
-    []
+    [clearPlaybackWatchdogs]
   );
 
   // Keep playbackRate synced live while playing & reschedule background segment timer
@@ -2078,6 +2349,7 @@ export default function App() {
     return () => {
       if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current);
       if (segmentEndTimerRef.current !== null) window.clearTimeout(segmentEndTimerRef.current);
+      clearPlaybackWatchdogs();
       if (pageAutoListenTimerRef.current !== null) window.clearTimeout(pageAutoListenTimerRef.current);
       if (continuousAdvanceDelayRef.current !== null) window.clearTimeout(continuousAdvanceDelayRef.current);
       if (cumulativeDelayTimerRef.current !== null) window.clearTimeout(cumulativeDelayTimerRef.current);
@@ -4593,6 +4865,8 @@ export default function App() {
 
     if (isPlaying && audioRef.current) {
       cancelForwardGlide();
+      clearPlaybackWatchdogs();
+      cancelPendingFadePause(audioRef.current);
       if (segmentEndTimerRef.current !== null) {
         window.clearTimeout(segmentEndTimerRef.current);
         segmentEndTimerRef.current = null;
@@ -4620,6 +4894,7 @@ export default function App() {
     handleTogglePageAutoListenPause,
     isPlaying,
     cancelForwardGlide,
+    clearPlaybackWatchdogs,
     topCardItem,
     isContinuousPlay,
     activeCardItem,

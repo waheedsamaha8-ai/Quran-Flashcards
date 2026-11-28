@@ -31,6 +31,7 @@ interface AudioChainNodes {
   envelopeGain: GainNode;
   profile: AudioMasteringProfile;
   pauseTimer: number | null;
+  unmuteSafetyTimer: number | null;
 }
 
 let sharedAudioContext: AudioContext | null = null;
@@ -198,9 +199,14 @@ export const createBoostedAudioElement = (): HTMLAudioElement => {
  */
 export const cancelPendingFadePause = (audio: HTMLAudioElement): void => {
   const nodes = elementChains.get(audio);
-  if (nodes && nodes.pauseTimer !== null) {
+  if (!nodes) return;
+  if (nodes.pauseTimer !== null) {
     window.clearTimeout(nodes.pauseTimer);
     nodes.pauseTimer = null;
+  }
+  if (nodes.unmuteSafetyTimer !== null) {
+    window.clearTimeout(nodes.unmuteSafetyTimer);
+    nodes.unmuteSafetyTimer = null;
   }
 };
 
@@ -263,6 +269,7 @@ export const ensureAudioBoosterActive = (
         envelopeGain,
         profile,
         pauseTimer: null,
+        unmuteSafetyTimer: null,
       };
       elementChains.set(audio, nodes);
       applyProfileParameters(ctx, nodes, profile);
@@ -294,6 +301,13 @@ export const muteAudioEnvelopeForSeek = (audio: HTMLAudioElement): void => {
     nodes.envelopeGain.gain.cancelScheduledValues(now);
     nodes.envelopeGain.gain.setValueAtTime(nodes.envelopeGain.gain.value, now);
     nodes.envelopeGain.gain.linearRampToValueAtTime(0.0001, now + 0.004);
+    // Failsafe: never allow the envelope to remain permanently muted if a seek event is dropped
+    nodes.unmuteSafetyTimer = window.setTimeout(() => {
+      nodes.unmuteSafetyTimer = null;
+      if (!audio.paused) {
+        rampAudioEnvelopeIn(audio, 0.015);
+      }
+    }, 900);
   } catch {
     // Ignore
   }
@@ -308,13 +322,25 @@ export const rampAudioEnvelopeIn = (audio: HTMLAudioElement, durationSec = 0.018
   const nodes = elementChains.get(audio);
   if (!ctx || !nodes) return;
   cancelPendingFadePause(audio);
+  if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+    ctx.resume().catch(() => {});
+  }
   try {
     const now = ctx.currentTime;
     nodes.envelopeGain.gain.cancelScheduledValues(now);
-    nodes.envelopeGain.gain.setValueAtTime(0.0001, now);
-    nodes.envelopeGain.gain.linearRampToValueAtTime(1.0, now + durationSec);
+    if (ctx.state !== 'running') {
+      // If AudioContext clock isn't ticking yet, snap gain straight to 1.0 so audio is audible the instant it resumes
+      nodes.envelopeGain.gain.setValueAtTime(1.0, now);
+    } else {
+      nodes.envelopeGain.gain.setValueAtTime(Math.max(0.0001, nodes.envelopeGain.gain.value), now);
+      nodes.envelopeGain.gain.linearRampToValueAtTime(1.0, now + durationSec);
+    }
   } catch {
-    // Ignore
+    try {
+      nodes.envelopeGain.gain.value = 1.0;
+    } catch {
+      // Ignore
+    }
   }
 };
 
