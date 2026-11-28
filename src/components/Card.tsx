@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompareArrows, StickyNote } from 'lucide-react';
 import { Word } from '../services/quranApi';
 import { AyahOrnamentStyle, ThemeId } from '../types/quran';
@@ -167,6 +167,16 @@ const getSegmentFontSize = (rawText: string, fontSizeScale: number): string => {
   return clampedScale === 1 ? baseClamp : `calc(${baseClamp} * ${clampedScale.toFixed(2)})`;
 };
 
+const getVerseFontSize = (_rawText: string, fontSizeScale: number): string => {
+  const clampedScale = Math.min(1.35, Math.max(0.8, fontSizeScale));
+
+  // Consistent, comfortable Mushaf font size across ALL Ayahs (including long Ayahs like Al-Baqarah 282)
+  // so long Ayahs stay crisp and readable while scrolling smoothly inside the framed viewport.
+  const baseClamp = 'clamp(1.78rem, 5.0vw, 2.55rem)';
+
+  return clampedScale === 1 ? baseClamp : `calc(${baseClamp} * ${clampedScale.toFixed(2)})`;
+};
+
 const Card: React.FC<CardProps> = ({
   text,
   textTajweed,
@@ -204,10 +214,86 @@ const Card: React.FC<CardProps> = ({
   isStackPreview = false,
 }) => {
   const isWordMode = mode === 'word';
+  const isVerseMode = mode === 'verse';
   const isMidnight = theme === 'midnight';
   const effectivelyBlurred = isBlurred && !isPeeking && blurLevel > 0;
   const showEndOfAyahOrnament = (isLastOfAyah ?? isLastOfSegment) && !hideFrame;
   const showSubtleOrnament = !showEndOfAyahOrnament && !hideFrame;
+
+  const verseScrollRef = useRef<HTMLDivElement | null>(null);
+  const wordSpanRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
+  const userScrollPauseUntilRef = useRef<number>(0);
+  const [isVerseScrollable, setIsVerseScrollable] = useState(false);
+
+  // Detect whether the full-Ayah viewport overflows vertically & reset scroll to top on Ayah change
+  useEffect(() => {
+    if (!isVerseMode) {
+      setIsVerseScrollable(false);
+      return;
+    }
+    const el = verseScrollRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    userScrollPauseUntilRef.current = 0;
+
+    const measureOverflow = () => {
+      const node = verseScrollRef.current;
+      if (!node) return;
+      setIsVerseScrollable(node.scrollHeight > node.clientHeight + 6);
+    };
+
+    measureOverflow();
+    const rafId = window.requestAnimationFrame(measureOverflow);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureOverflow) : null;
+    resizeObserver?.observe(el);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+    };
+  }, [isVerseMode, text, ayahNumber, fontSizeScale, showEndOfAyahOrnament]);
+
+  // Smooth automatic vertical scrolling during recitation in Full-Ayah mode
+  useEffect(() => {
+    if (!isVerseMode) return;
+    const el = verseScrollRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 6) return;
+    if (Date.now() < userScrollPauseUntilRef.current) return;
+
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 0) return;
+
+    if (activeWordIndex >= 0) {
+      const wordEl = wordSpanRefs.current.get(activeWordIndex);
+      if (wordEl) {
+        const containerRect = el.getBoundingClientRect();
+        const wordRect = wordEl.getBoundingClientRect();
+        const wordCenterInScroll =
+          wordRect.top - containerRect.top + el.scrollTop + wordRect.height / 2;
+        const desiredTop = Math.max(
+          0,
+          Math.min(maxScroll, wordCenterInScroll - el.clientHeight * 0.38)
+        );
+        if (Math.abs(desiredTop - el.scrollTop) > 14) {
+          el.scrollTo({ top: desiredTop, behavior: 'smooth' });
+        }
+        return;
+      }
+    }
+
+    // Gentle fallback if recitation is playing without word-level timestamps
+    if (audioProgress > 0) {
+      const normalized = Math.max(0, Math.min(1, (audioProgress - 0.08) / 0.84));
+      const desiredTop = normalized * maxScroll;
+      if (Math.abs(desiredTop - el.scrollTop) > 18) {
+        el.scrollTo({ top: desiredTop, behavior: 'smooth' });
+      }
+    }
+  }, [isVerseMode, activeWordIndex, audioProgress]);
+
+  const markManualVerseScroll = () => {
+    userScrollPauseUntilRef.current = Date.now() + 2600;
+  };
 
   const displayText = useMemo(() => {
     const raw = isTajweedEnabled && textTajweed ? textTajweed : text;
@@ -233,8 +319,13 @@ const Card: React.FC<CardProps> = ({
   );
 
   const frontFontSize = useMemo(
-    () => (isWordMode ? getWordFontSize(text, fontSizeScale) : getSegmentFontSize(text, fontSizeScale)),
-    [isWordMode, text, fontSizeScale]
+    () =>
+      isWordMode
+        ? getWordFontSize(text, fontSizeScale)
+        : mode === 'verse'
+          ? getVerseFontSize(text, fontSizeScale)
+          : getSegmentFontSize(text, fontSizeScale),
+    [isWordMode, mode, text, fontSizeScale]
   );
 
   const backFontSize = useMemo(
@@ -288,6 +379,17 @@ const Card: React.FC<CardProps> = ({
         return (
           <React.Fragment key={`${w.id}-${idx}`}>
             <span
+              ref={
+                isVerseMode
+                  ? (node) => {
+                      if (node) {
+                        wordSpanRefs.current.set(idx, node);
+                      } else {
+                        wordSpanRefs.current.delete(idx);
+                      }
+                    }
+                  : undefined
+              }
               onClick={
                 allowTap && onWordTap
                   ? (e) => {
@@ -714,7 +816,9 @@ const Card: React.FC<CardProps> = ({
   return (
       <div
       onClick={onClick}
-      className={`parchment-card relative w-full h-full rounded-none flex items-center justify-center overflow-hidden touch-none ${
+      className={`parchment-card relative w-full h-full rounded-none flex items-center justify-center overflow-hidden ${
+        isVerseMode ? 'touch-pan-y' : 'touch-none'
+      } ${
         showEndOfAyahOrnament ? 'px-3.5 sm:px-4' : 'px-3 sm:px-3.5'
       } select-none ${frameBorderClass} ${className}`}
       style={{
@@ -740,32 +844,72 @@ const Card: React.FC<CardProps> = ({
       {renderTopLeftAction()}
       {renderTopRightMutashabih()}
 
-      <div
-        className={`relative z-20 w-full h-full flex flex-col items-center touch-none ${
-          showEndOfAyahOrnament ? 'py-9' : 'py-7'
-        } ${isBlurred ? 'overflow-hidden' : 'overflow-y-auto no-scrollbar'}`}
-      >
+      {isVerseMode ? (
         <div
-          dir="rtl"
-          className={`font-quran text-center w-full max-w-full transition-opacity duration-150 ease-out my-auto ${
-            isWordMode && !isMultiWordCard
-              ? 'whitespace-nowrap leading-[1.55]'
-              : isMultiWordCard
-                ? 'whitespace-normal break-words leading-[1.82]'
-                : 'leading-[1.9]'
-          }`}
-          style={{
-            fontSize: frontFontSize,
-            ...blurStyle,
-          }}
+          ref={verseScrollRef}
+          onWheel={markManualVerseScroll}
+          onTouchMove={markManualVerseScroll}
+          className={`absolute z-20 left-4 right-4 sm:left-6 sm:right-6 ${
+            showEndOfAyahOrnament
+              ? 'top-[52px] sm:top-[58px] bottom-[46px] sm:bottom-[52px]'
+              : showSubtleOrnament
+                ? 'top-[40px] sm:top-[46px] bottom-[42px] sm:bottom-[46px]'
+                : 'top-[34px] sm:top-[38px] bottom-[38px] sm:bottom-[42px]'
+          } flex flex-col items-center px-1 py-2 touch-pan-y overscroll-contain overflow-y-auto no-scrollbar`}
+          style={
+            isVerseScrollable
+              ? {
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%)',
+                  maskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%)',
+                }
+              : undefined
+          }
         >
-          {useInteractiveWords ? (
-            renderInteractiveWords(segmentWords!, true)
-          ) : (
-            <span dangerouslySetInnerHTML={{ __html: displayText }} />
-          )}
+          <div
+            dir="rtl"
+            className="font-quran text-center w-full max-w-full leading-[1.95] transition-opacity duration-150 ease-out my-auto"
+            style={{
+              fontSize: frontFontSize,
+              ...blurStyle,
+            }}
+          >
+            {useInteractiveWords ? (
+              renderInteractiveWords(segmentWords!, true)
+            ) : (
+              <span dangerouslySetInnerHTML={{ __html: displayText }} />
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div
+          className={`relative z-20 w-full h-full flex flex-col items-center touch-none ${
+            showEndOfAyahOrnament ? 'py-9' : 'py-7'
+          } ${isBlurred ? 'overflow-hidden' : 'overflow-y-auto no-scrollbar'}`}
+        >
+          <div
+            dir="rtl"
+            className={`font-quran text-center w-full max-w-full transition-opacity duration-150 ease-out my-auto ${
+              isWordMode && !isMultiWordCard
+                ? 'whitespace-nowrap leading-[1.55]'
+                : isMultiWordCard
+                  ? 'whitespace-normal break-words leading-[1.82]'
+                  : 'leading-[1.9]'
+            }`}
+            style={{
+              fontSize: frontFontSize,
+              ...blurStyle,
+            }}
+          >
+            {useInteractiveWords ? (
+              renderInteractiveWords(segmentWords!, true)
+            ) : (
+              <span dangerouslySetInnerHTML={{ __html: displayText }} />
+            )}
+          </div>
+        </div>
+      )}
 
       {isBlurred && blurLevel > 0 && !isPeeking && (
         <div

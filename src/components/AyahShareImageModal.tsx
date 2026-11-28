@@ -469,14 +469,15 @@ const AyahShareImageModal: React.FC<AyahShareImageModalProps> = ({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-md"
+          transition={{ duration: 0.14 }}
+          className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4 bg-black/75"
           onClick={onClose}
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 12 }}
-            transition={{ duration: 0.22 }}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             dir="rtl"
             className="w-full max-w-xl max-h-[94dvh] rounded-2xl border overflow-hidden flex flex-col shadow-2xl"
             style={{

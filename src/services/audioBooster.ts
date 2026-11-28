@@ -1,20 +1,14 @@
 /**
- * Web Audio API Studio Loudness Booster & Clickless Envelope Engine for Quran Recitations.
+ * Audiophile Transparent Audio Engine & Clickless Envelope Controller for Quran Recitations.
  *
- * Profiles:
- * 1. 'standard' (Studio Reciters — Husary, Husary Muallim, Minshawi, Abdul Basit, El-Gamal, WBW):
- *    - Clean sub-sonic DC/rumble High-Pass @ 50 Hz (Butterworth Q=0.707)
- *    - Subtle Arabic vocal clarity presence (+1.2 dB @ 2.4 kHz, Q=0.75)
- *    - Strong, crystal-clear broadcast loudness boost (~ +8.5 to +9.5 dB perceived loudness)
- *      via preGain (2.05x) -> smooth broadcast DynamicsCompressor -> makeupGain (1.65x)
- *      -> dedicated brickwall safety limiter (-1.0 dB threshold) so peaks NEVER clip or distort.
- * 2. 'natural' (Sheikh Ibrahim Mir Mohammadi — raw, untouched natural voice):
- *    - Zero audio processing, zero EQ coloring, zero compression, unity 1.0x gain.
- *    - Preserves only the clickless seek/pause output envelope so MP3 seeks stay pop-free.
- * 3. True clickless envelope control:
- *    - `muteAudioEnvelopeForSeek` mutes smoothly BEFORE seeking so MP3 frame jumps are silent
- *    - `rampAudioEnvelopeIn` opens smoothly AFTER seek/play begins
- *    - `fadeOutAndPauseAudio` completes a real 20ms fade-out BEFORE calling `audio.pause()`
+ * Design:
+ * - Zero EQ coloration, zero overdrive pre-gain, zero compressor/limiter pumping or clipping.
+ *   Every reciter's studio recording plays at 100% pure, untouched original fidelity (unity 1.0x gain)
+ *   so voices remain crystal-clear, warm, and completely free of distortion or background hiss boost.
+ * - Creates AudioContext with `{ latencyHint: 'playback' }` for a rock-solid glitch-free playback
+ *   buffer even while scrolling or navigating between pages and modals.
+ * - Preserves silky clickless micro-fade envelopes (`muteAudioEnvelopeForSeek`, `rampAudioEnvelopeIn`,
+ *   `fadeOutAndPauseAudio`) so MP3 seeks, pauses, and word jumps never click or pop.
  */
 
 import { attachAudioElementToDom } from './backgroundAudioService';
@@ -22,12 +16,6 @@ import { attachAudioElementToDom } from './backgroundAudioService';
 export type AudioMasteringProfile = 'standard' | 'natural';
 
 interface AudioChainNodes {
-  highpass: BiquadFilterNode;
-  vocalMid: BiquadFilterNode;
-  preGain: GainNode;
-  compressor: DynamicsCompressorNode;
-  makeupGain: GainNode;
-  limiter: DynamicsCompressorNode;
   envelopeGain: GainNode;
   profile: AudioMasteringProfile;
   pauseTimer: number | null;
@@ -52,7 +40,7 @@ const isIOSDevice = (): boolean => {
  * On iOS Safari/PWA, WebKit suspends `AudioContext` immediately upon screen lock,
  * which silences any `<audio>` routed through `createMediaElementSource`.
  * Bypass Web Audio on iOS so background playback stays uninterrupted;
- * Desktop and Android use the full loudness booster & clickless envelope chain.
+ * Desktop and Android use the transparent unity-gain clickless envelope node.
  */
 const shouldUseNativeMobileAudio = (): boolean => {
   return isIOSDevice();
@@ -89,10 +77,17 @@ const getAudioContext = (): AudioContext | null => {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
     try {
-      sharedAudioContext = new AudioCtx();
+      // 'playback' latency hint allocates a larger, glitch-free hardware buffer
+      // so audio never crackles or underruns during UI scrolling or page transitions.
+      sharedAudioContext = new AudioCtx({ latencyHint: 'playback' });
       attachAudioContextRecovery(sharedAudioContext);
     } catch {
-      return null;
+      try {
+        sharedAudioContext = new AudioCtx();
+        attachAudioContextRecovery(sharedAudioContext);
+      } catch {
+        return null;
+      }
     }
   }
   return sharedAudioContext;
@@ -108,72 +103,8 @@ export const resumeAudioContextIfNeeded = (): void => {
   }
 };
 
-const applyProfileParameters = (
-  ctx: AudioContext,
-  nodes: AudioChainNodes,
-  profile: AudioMasteringProfile
-) => {
-  const now = ctx.currentTime;
-  const tau = 0.015;
-
-  if (profile === 'natural') {
-    // 100% transparent, unprocessed passthrough (zero EQ, zero compression, unity 1.0x gain)
-    nodes.highpass.frequency.setTargetAtTime(10, now, tau);
-    nodes.highpass.Q.setTargetAtTime(0.707, now, tau);
-
-    nodes.vocalMid.frequency.setTargetAtTime(2400, now, tau);
-    nodes.vocalMid.Q.setTargetAtTime(0.75, now, tau);
-    nodes.vocalMid.gain.setTargetAtTime(0, now, tau);
-
-    nodes.preGain.gain.setTargetAtTime(1.0, now, tau);
-
-    nodes.compressor.threshold.setTargetAtTime(0, now, tau);
-    nodes.compressor.knee.setTargetAtTime(0, now, tau);
-    nodes.compressor.ratio.setTargetAtTime(1.0, now, tau);
-    nodes.compressor.attack.setTargetAtTime(0.01, now, tau);
-    nodes.compressor.release.setTargetAtTime(0.1, now, tau);
-
-    nodes.makeupGain.gain.setTargetAtTime(1.0, now, tau);
-
-    nodes.limiter.threshold.setTargetAtTime(-0.5, now, tau);
-    nodes.limiter.knee.setTargetAtTime(0, now, tau);
-    nodes.limiter.ratio.setTargetAtTime(12.0, now, tau);
-    nodes.limiter.attack.setTargetAtTime(0.002, now, tau);
-    nodes.limiter.release.setTargetAtTime(0.05, now, tau);
-  } else {
-    // Clean studio broadcast loudness boost for quiet (-20 to -22 dBFS) reciter recordings
-    nodes.highpass.frequency.setTargetAtTime(50, now, tau);
-    nodes.highpass.Q.setTargetAtTime(0.707, now, tau);
-
-    // Subtle vocal presence for crisp Arabic articulation without harshness
-    nodes.vocalMid.frequency.setTargetAtTime(2400, now, tau);
-    nodes.vocalMid.Q.setTargetAtTime(0.75, now, tau);
-    nodes.vocalMid.gain.setTargetAtTime(1.2, now, tau);
-
-    // Pre-gain + musical broadcast leveler + makeup gain (~ +8.5 to +9.5 dB perceived loudness)
-    nodes.preGain.gain.setTargetAtTime(2.05, now, tau);
-
-    nodes.compressor.threshold.setTargetAtTime(-16, now, tau);
-    nodes.compressor.knee.setTargetAtTime(12, now, tau);
-    nodes.compressor.ratio.setTargetAtTime(3.5, now, tau);
-    nodes.compressor.attack.setTargetAtTime(0.006, now, tau);
-    nodes.compressor.release.setTargetAtTime(0.15, now, tau);
-
-    nodes.makeupGain.gain.setTargetAtTime(1.65, now, tau);
-
-    // Transparent brickwall safety limiter prevents clipping on every peak
-    nodes.limiter.threshold.setTargetAtTime(-1.0, now, tau);
-    nodes.limiter.knee.setTargetAtTime(0, now, tau);
-    nodes.limiter.ratio.setTargetAtTime(20.0, now, tau);
-    nodes.limiter.attack.setTargetAtTime(0.001, now, tau);
-    nodes.limiter.release.setTargetAtTime(0.05, now, tau);
-  }
-
-  nodes.profile = profile;
-};
-
 /**
- * Prepares an HTMLAudioElement for background-safe playback on mobile & desktop,
+ * Prepares an HTMLAudioElement for background-safe, crystal-clear playback on mobile & desktop,
  * with pitch-preservation enabled and hidden DOM attachment for iOS/Android OS integration.
  */
 export const createBoostedAudioElement = (): HTMLAudioElement => {
@@ -211,8 +142,7 @@ export const cancelPendingFadePause = (audio: HTMLAudioElement): void => {
 };
 
 /**
- * Attaches the clean studio loudness booster chain to an HTMLAudioElement once (except iOS),
- * switches to the requested profile ('standard' boosted or 'natural' unprocessed),
+ * Attaches the pure unity-gain clickless envelope node to an HTMLAudioElement once (except iOS)
  * and resumes AudioContext inside a user gesture.
  */
 export const ensureAudioBoosterActive = (
@@ -235,49 +165,25 @@ export const ensureAudioBoosterActive = (
   if (!nodes) {
     try {
       const source = ctx.createMediaElementSource(audio);
-
-      const highpass = ctx.createBiquadFilter();
-      highpass.type = 'highpass';
-
-      const vocalMid = ctx.createBiquadFilter();
-      vocalMid.type = 'peaking';
-
-      const preGain = ctx.createGain();
-      const compressor = ctx.createDynamicsCompressor();
-      const makeupGain = ctx.createGain();
-      const limiter = ctx.createDynamicsCompressor();
-
       const envelopeGain = ctx.createGain();
       envelopeGain.gain.value = 1.0;
 
-      source.connect(highpass);
-      highpass.connect(vocalMid);
-      vocalMid.connect(preGain);
-      preGain.connect(compressor);
-      compressor.connect(makeupGain);
-      makeupGain.connect(limiter);
-      limiter.connect(envelopeGain);
+      // Direct, bit-pure unity-gain path (no EQ, no compressor, no limiter distortion)
+      source.connect(envelopeGain);
       envelopeGain.connect(ctx.destination);
 
       nodes = {
-        highpass,
-        vocalMid,
-        preGain,
-        compressor,
-        makeupGain,
-        limiter,
         envelopeGain,
         profile,
         pauseTimer: null,
         unmuteSafetyTimer: null,
       };
       elementChains.set(audio, nodes);
-      applyProfileParameters(ctx, nodes, profile);
     } catch {
-      // Fallback gracefully if native playback only
+      // Fallback gracefully to direct native playback
     }
-  } else if (nodes.profile !== profile) {
-    applyProfileParameters(ctx, nodes, profile);
+  } else {
+    nodes.profile = profile;
   }
 
   if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {

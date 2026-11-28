@@ -422,9 +422,11 @@ tajweed.ghunnah, .ghunnah { color: #1f7a3e; }
   -webkit-backface-visibility: hidden;
 }
 
-/* Authentic Antique Manuscript Paper Surface (GPU-friendly tactile grain + aged edge patina) */
+/* Authentic Antique Manuscript Paper Surface (featherlight pure-CSS patina — zero SVG filter jank) */
 .parchment-card {
-  contain: layout paint;
+  contain: layout style paint;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .parchment-card::before {
@@ -435,15 +437,20 @@ tajweed.ghunnah, .ghunnah { color: #1f7a3e; }
   z-index: 1;
   opacity: var(--app-paper-grain-opacity, 0.095);
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128' viewBox='0 0 128 128'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0.52 0 0 0 0.08  0 0.42 0 0 0.05  0 0 0.25 0 0.01  0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='128' height='128' filter='url(%23p)'/%3E%3C/svg%3E"),
     repeating-linear-gradient(
       0deg,
-      rgba(130, 92, 38, 0.014) 0px,
-      rgba(130, 92, 38, 0.014) 1px,
+      rgba(130, 92, 38, 0.03) 0px,
+      rgba(130, 92, 38, 0.03) 1px,
       transparent 1px,
       transparent 9px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(130, 92, 38, 0.018) 0px,
+      rgba(130, 92, 38, 0.018) 1px,
+      transparent 1px,
+      transparent 14px
     );
-  background-size: 128px 128px, 100% 9px;
 }
 
 .parchment-card::after {

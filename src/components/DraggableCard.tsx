@@ -524,4 +524,245 @@ export const TopPullCard: React.FC<TopPullCardProps> = React.memo(
   }
 );
 
+interface HorizontalVerseCardProps {
+  children: React.ReactNode;
+  canGoNext: boolean;
+  canGoPrev: boolean;
+  disabled?: boolean;
+  onSwipeHorizontal: (
+    direction: 'next' | 'prev',
+    releaseState: SwipeReleaseState
+  ) => boolean | void;
+  onPeekDirectionChange?: (dir: 'next' | 'prev') => void;
+  onDragProgress?: (progress: number, isDragging: boolean) => void;
+  className?: string;
+}
+
+/**
+ * Direct 1:1 Pointer-Capture horizontal swipe card for Full-Ayah mode:
+ * - Swipe RIGHT (dx > 0) -> Next Ayah
+ * - Swipe LEFT  (dx < 0) -> Previous Ayah
+ * Preserves taps (play/pause, word-tap seek, footer modal) and vertical scrolling on long Ayahs.
+ */
+export const HorizontalVerseCard: React.FC<HorizontalVerseCardProps> = React.memo(
+  ({
+    children,
+    canGoNext,
+    canGoPrev,
+    disabled = false,
+    onSwipeHorizontal,
+    onPeekDirectionChange,
+    onDragProgress,
+    className = '',
+  }) => {
+    const cardRef = useRef<HTMLDivElement>(null);
+    const pointerIdRef = useRef<number | null>(null);
+    const startRef = useRef({ x: 0, y: 0 });
+    const axisLockRef = useRef<'none' | 'horizontal' | 'vertical'>('none');
+    const suppressNextClickRef = useRef(false);
+    const lastPeekDirRef = useRef<'next' | 'prev' | null>(null);
+    const crossedThresholdRef = useRef(false);
+    const swipedAwayRef = useRef(false);
+    const samplesRef = useRef<PointerSample[]>([]);
+
+    const snapBack = useCallback(() => {
+      const el = cardRef.current;
+      if (el) {
+        el.style.transition = SNAP_BACK_TRANSITION;
+        el.style.transform = 'translate3d(0px, 0px, 0px) rotate(0deg) scale(1)';
+        el.style.cursor = 'grab';
+      }
+      onDragProgress?.(0, false);
+    }, [onDragProgress]);
+
+    useEffect(() => {
+      return () => {
+        onDragProgress?.(0, false);
+      };
+    }, [onDragProgress]);
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (disabled || swipedAwayRef.current) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (pointerIdRef.current !== null) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button')) return;
+
+      pointerIdRef.current = e.pointerId;
+      startRef.current = { x: e.clientX, y: e.clientY };
+      axisLockRef.current = 'none';
+      crossedThresholdRef.current = false;
+      samplesRef.current = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
+    };
+
+    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (pointerIdRef.current !== e.pointerId) return;
+      const el = cardRef.current;
+      if (!el) return;
+
+      const rawDx = e.clientX - startRef.current.x;
+      const rawDy = e.clientY - startRef.current.y;
+
+      if (axisLockRef.current === 'vertical') return;
+
+      if (axisLockRef.current === 'none') {
+        const absX = Math.abs(rawDx);
+        const absY = Math.abs(rawDy);
+        if (absX < 6 && absY < 6) return;
+
+        // Allow smooth vertical scroll inside long Ayahs (e.g. Al-Baqarah 282) when gesture leans vertical
+        if (absY >= 6 && absY > absX * 1.15) {
+          axisLockRef.current = 'vertical';
+          pointerIdRef.current = null;
+          return;
+        }
+
+        if (absX >= 8 && absX >= absY * 1.15) {
+          axisLockRef.current = 'horizontal';
+          suppressNextClickRef.current = true;
+          el.style.transition = 'none';
+          el.style.cursor = 'grabbing';
+          try {
+            el.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        } else {
+          return;
+        }
+      }
+
+      // Swipe RIGHT (dx > 0) = Next Ayah; Swipe LEFT (dx < 0) = Previous Ayah
+      const wantsNext = rawDx >= 0;
+      const allowed = wantsNext ? canGoNext : canGoPrev;
+      const visualX = allowed ? rawDx : rawDx * 0.22;
+      const visualY = rawDy * 0.1;
+      const rot = clamp((visualX / 300) * 5.2, -8.5, 8.5);
+
+      const peekDir: 'next' | 'prev' = wantsNext ? 'next' : 'prev';
+      if (lastPeekDirRef.current !== peekDir) {
+        lastPeekDirRef.current = peekDir;
+        onPeekDirectionChange?.(peekDir);
+      }
+
+      el.style.transform = `translate3d(${visualX}px, ${visualY}px, 0px) rotate(${rot}deg) scale(1.012)`;
+
+      const progress = allowed ? clamp(Math.abs(visualX) / 140, 0, 1) : 0;
+      onDragProgress?.(progress, true);
+
+      const now = performance.now();
+      const samples = samplesRef.current;
+      samples.push({ x: e.clientX, y: e.clientY, t: now });
+      while (samples.length > 2 && now - samples[0].t > 90) {
+        samples.shift();
+      }
+
+      const past = allowed && Math.abs(rawDx) > 42;
+      if (past && !crossedThresholdRef.current) {
+        crossedThresholdRef.current = true;
+        triggerHaptic(8);
+      } else if (!past && crossedThresholdRef.current) {
+        crossedThresholdRef.current = false;
+      }
+    };
+
+    const finishHorizontalDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+      if (pointerIdRef.current !== e.pointerId) return;
+      pointerIdRef.current = null;
+
+      const el = cardRef.current;
+      if (el) {
+        try {
+          if (el.hasPointerCapture(e.pointerId)) {
+            el.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (axisLockRef.current !== 'horizontal') {
+        axisLockRef.current = 'none';
+        return;
+      }
+      axisLockRef.current = 'none';
+      crossedThresholdRef.current = false;
+
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
+
+      if (cancelled) {
+        snapBack();
+        return;
+      }
+
+      const rawDx = e.clientX - startRef.current.x;
+      const rawDy = e.clientY - startRef.current.y;
+      const { vx, vy } = computeVelocity(samplesRef.current);
+
+      const triggerNext = canGoNext && (rawDx > 42 || (rawDx > 14 && vx > 200));
+      const triggerPrev = canGoPrev && (rawDx < -42 || (rawDx < -14 && vx < -200));
+
+      if (!triggerNext && !triggerPrev) {
+        snapBack();
+        return;
+      }
+
+      const direction: 'next' | 'prev' = triggerNext ? 'next' : 'prev';
+      const rot = clamp((rawDx / 300) * 5.2, -8.5, 8.5);
+      const releaseState: SwipeReleaseState = {
+        x: rawDx,
+        y: rawDy * 0.1,
+        rotate: rot,
+        vx,
+        vy: vy * 0.1,
+      };
+
+      triggerHaptic(10);
+      const accepted = onSwipeHorizontal(direction, releaseState);
+      if (accepted === false) {
+        snapBack();
+        return;
+      }
+
+      swipedAwayRef.current = true;
+      if (el) {
+        el.style.transition = 'none';
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+      }
+      onDragProgress?.(0, false);
+    };
+
+    const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (suppressNextClickRef.current) {
+        e.stopPropagation();
+        e.preventDefault();
+        suppressNextClickRef.current = false;
+      }
+    };
+
+    return (
+      <div
+        ref={cardRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishHorizontalDrag(e, false)}
+        onPointerCancel={(e) => finishHorizontalDrag(e, true)}
+        onClickCapture={handleClickCapture}
+        style={{
+          borderRadius: 0,
+          transform: 'translate3d(0px, 0px, 0px)',
+          touchAction: 'pan-y',
+        }}
+        className={`relative w-full h-full cursor-grab select-none rounded-none will-change-transform ${className}`}
+      >
+        {children}
+      </div>
+    );
+  }
+);
+
 export default React.memo(DraggableCard);

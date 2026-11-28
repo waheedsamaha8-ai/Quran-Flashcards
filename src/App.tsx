@@ -34,7 +34,11 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import Card from './components/Card';
-import DraggableCard, { TopPullCard, SwipeReleaseState } from './components/DraggableCard';
+import DraggableCard, {
+  TopPullCard,
+  HorizontalVerseCard,
+  SwipeReleaseState,
+} from './components/DraggableCard';
 import SRSDrillView from './components/SRSDrillView';
 import MasteryHeatmapModal from './components/MasteryHeatmapModal';
 import MutashabihatModal from './components/MutashabihatModal';
@@ -146,7 +150,7 @@ import {
 } from './services/cloudSyncService';
 import { formatRelativeInterval, toArabicDigits } from './utils/arabicNormalize';
 
-type CoreMode = 'word' | 'segment';
+type CoreMode = 'word' | 'segment' | 'verse';
 
 interface CompletedPageSummary {
   pageNumber: number;
@@ -269,6 +273,17 @@ interface FlyingForwardCard {
   swipeDirection?: 'up' | 'down' | 'left' | 'right';
 }
 
+interface FlyingVerseCard {
+  key: string;
+  item: FlattenedCardItem;
+  direction: 'next' | 'prev';
+  initialX: number;
+  initialY: number;
+  initialRotate: number;
+  exitX: number;
+  durationMs: number;
+}
+
 interface FlyingUpwardPullCard {
   key: string;
   item: FlattenedCardItem;
@@ -357,6 +372,18 @@ const DEFAULT_MODE_SETTINGS: Record<CoreMode, ModeSettings> = {
     repeatTarget: 1,
     autoSmartReview: true,
   },
+  verse: {
+    playbackRate: 1.0,
+    blurLevel: 0,
+    readerId: 6,
+    isTajweedEnabled: false,
+    isLooping: false,
+    isContinuousPlay: false,
+    showContextText: true,
+    fontSizeScale: 1.0,
+    repeatTarget: 1,
+    autoSmartReview: false,
+  },
 };
 
 const REPEAT_CYCLE: RepeatTarget[] = [1, 3, 5, 7, 0];
@@ -378,7 +405,7 @@ export default function App() {
 
   // Core navigation & mode state
   const [mode, setMode] = useState<CoreMode>(() =>
-    saved?.mode === 'segment' ? 'segment' : 'word'
+    saved?.mode === 'verse' ? 'verse' : saved?.mode === 'segment' ? 'segment' : 'word'
   );
   const [theme, setTheme] = useState<ThemeId>(() => {
     const t = saved?.theme;
@@ -419,7 +446,7 @@ export default function App() {
       return {
         ...DEFAULT_MODE_SETTINGS[m],
         ...s,
-        autoSmartReview: sharedAutoSmartReview,
+        autoSmartReview: m === 'verse' ? false : sharedAutoSmartReview,
         readerId: sanitizeReaderId(s.readerId),
         ...(m === 'word' ? { wordMushaf: sanitizeWordMushaf(s.wordMushaf) } : {}),
         repeatTarget,
@@ -433,10 +460,11 @@ export default function App() {
     return {
       word: mergeSettings('word'),
       segment: mergeSettings('segment'),
+      verse: mergeSettings('verse'),
     };
   });
 
-  const activeSettings = modeSettings[mode];
+  const activeSettings = modeSettings[mode] ?? DEFAULT_MODE_SETTINGS[mode] ?? DEFAULT_MODE_SETTINGS.word;
   const wordMushaf: WordMushafId = sanitizeWordMushaf(modeSettings.word.wordMushaf);
   const {
     playbackRate,
@@ -447,8 +475,9 @@ export default function App() {
     showContextText,
     fontSizeScale,
     repeatTarget,
-    autoSmartReview = true,
+    autoSmartReview: rawAutoSmartReview = true,
   } = activeSettings;
+  const autoSmartReview = mode === 'verse' ? false : rawAutoSmartReview;
 
   const updateCurrentSetting = useCallback(
     <K extends keyof ModeSettings>(key: K, value: ModeSettings[K]) => {
@@ -509,6 +538,8 @@ export default function App() {
   // End-of-Ayah pull-down cascading rewind, bottom-card drag-up layering & upward glide overlays
   const [flyingRewindCards, setFlyingRewindCards] = useState<FlyingRewindCard[]>([]);
   const [flyingForwardCard, setFlyingForwardCard] = useState<FlyingForwardCard | null>(null);
+  const [flyingVerseCard, setFlyingVerseCard] = useState<FlyingVerseCard | null>(null);
+  const [versePeekDirection, setVersePeekDirection] = useState<'next' | 'prev'>('next');
   const [flyingUpwardCards, setFlyingUpwardCards] = useState<FlyingUpwardPullCard[]>([]);
   const [isCascadingRewind, setIsCascadingRewind] = useState(false);
   const mainColumnRef = useRef<HTMLElement | null>(null);
@@ -516,6 +547,8 @@ export default function App() {
   const topSlotRef = useRef<HTMLDivElement | null>(null);
   const bottomSlotRef = useRef<HTMLDivElement | null>(null);
   const bottomPreviewRef = useRef<HTMLDivElement | null>(null);
+  const versePreviewRef = useRef<HTMLDivElement | null>(null);
+  const verseFlyTimerRef = useRef<number | null>(null);
   const isDraggingTopRef = useRef(false);
   const isDraggingBottomRef = useRef(false);
   const rewindTimersRef = useRef<number[]>([]);
@@ -585,6 +618,8 @@ export default function App() {
   const [activeWordIndex, setActiveWordIndex] = useState(-1);
   const [audioProgress, setAudioProgress] = useState(0);
   const [currentRepeatNum, setCurrentRepeatNum] = useState(1);
+  const lastActiveWordIndexRef = useRef(-1);
+  const lastAudioProgressRef = useRef(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const modalAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -648,23 +683,24 @@ export default function App() {
   }, []);
 
   // Strictly mode-separated SRS items & mastered Pages Schedules ('word' vs 'segment')
+  const srsMode: 'word' | 'segment' = mode === 'word' ? 'word' : 'segment';
   const nowDueSrsItems = useMemo(
-    () => getDueSRSItems(profile, false, mode),
-    [profile, mode, srsClockTick]
+    () => getDueSRSItems(profile, false, srsMode),
+    [profile, srsMode, srsClockTick]
   );
   const allSrsItems = useMemo(
-    () => getDueSRSItems(profile, true, mode),
-    [profile, mode, srsClockTick]
+    () => getDueSRSItems(profile, true, srsMode),
+    [profile, srsMode, srsClockTick]
   );
   const dueSrsGroups = useMemo(
-    () => getDueSRSGroups(profile, mode, false),
-    [profile, mode, srsClockTick]
+    () => getDueSRSGroups(profile, srsMode, false),
+    [profile, srsMode, srsClockTick]
   );
   const allSrsGroups = useMemo(
-    () => getDueSRSGroups(profile, mode, true),
-    [profile, mode, srsClockTick]
+    () => getDueSRSGroups(profile, srsMode, true),
+    [profile, srsMode, srsClockTick]
   );
-  const otherMode: CoreMode = mode === 'word' ? 'segment' : 'word';
+  const otherMode: 'word' | 'segment' = srsMode === 'word' ? 'segment' : 'word';
   const otherModeDueSrsGroups = useMemo(
     () => getDueSRSGroups(profile, otherMode, false),
     [profile, otherMode, srsClockTick]
@@ -739,6 +775,11 @@ export default function App() {
     isMasteryTransitioningRef.current = false;
     setFlyingRewindCards([]);
     setFlyingUpwardCards([]);
+    if (verseFlyTimerRef.current !== null) {
+      window.clearTimeout(verseFlyTimerRef.current);
+      verseFlyTimerRef.current = null;
+    }
+    setFlyingVerseCard(null);
     setIsCascadingRewind(false);
     handleTopDragStateChange(false);
   }, [cancelForwardGlide, clearPendingSrsLaunch, clearPendingMasteryRewind, handleTopDragStateChange]);
@@ -754,6 +795,10 @@ export default function App() {
   useEffect(() => {
     return () => {
       cancelForwardGlide();
+      if (verseFlyTimerRef.current !== null) {
+        window.clearTimeout(verseFlyTimerRef.current);
+        verseFlyTimerRef.current = null;
+      }
     };
   }, [cancelForwardGlide]);
 
@@ -949,25 +994,33 @@ export default function App() {
     [showToast]
   );
 
-  // Persist app state cleanly
+  // Persist app state cleanly (debounced off the animation frame + flushed on pagehide)
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        'quran_app_state',
-        JSON.stringify({
-          mode,
-          theme,
-          ornamentStyle,
-          showEndOfAyahOrnament,
-          selectedSurahId,
-          currentIndex,
-          history: history.slice(-120),
-          modeSettings,
-        })
-      );
-    } catch {
-      // Ignore storage quota issues
-    }
+    const persistNow = () => {
+      try {
+        localStorage.setItem(
+          'quran_app_state',
+          JSON.stringify({
+            mode,
+            theme,
+            ornamentStyle,
+            showEndOfAyahOrnament,
+            selectedSurahId,
+            currentIndex,
+            history: history.slice(-120),
+            modeSettings,
+          })
+        );
+      } catch {
+        // Ignore storage quota issues
+      }
+    };
+    const timer = window.setTimeout(persistNow, 350);
+    window.addEventListener('pagehide', persistNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', persistNow);
+    };
   }, [
     mode,
     theme,
@@ -979,9 +1032,15 @@ export default function App() {
     modeSettings,
   ]);
 
-  // Persist memorization profile
+  // Persist memorization profile (debounced so rapid swipes never block UI frames)
   useEffect(() => {
-    saveMemorizationProfile(profile);
+    const flushProfile = () => saveMemorizationProfile(profile);
+    const timer = window.setTimeout(flushProfile, 350);
+    window.addEventListener('pagehide', flushProfile);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', flushProfile);
+    };
   }, [profile]);
 
   // Fetch initial Quran index metadata
@@ -1107,17 +1166,34 @@ export default function App() {
     });
   }, [currentSurah, readerId, acousticPausesMap, acousticFailedKeys]);
 
-  // Build flattened cards list for BOTH modes so switching modes is instantaneous
-  const cardsByMode = useMemo(() => {
+  // Build flattened cards list for ALL modes so switching modes is instantaneous
+  const cardsByMode = useMemo((): Record<CoreMode, FlattenedCardItem[]> => {
     if (!currentSurah || ayahsWithSegments.length === 0) {
-      return { word: [] as FlattenedCardItem[], segment: [] as FlattenedCardItem[] };
+      return { word: [], segment: [], verse: [] };
     }
 
     const wordCards: FlattenedCardItem[] = [];
     const segmentCards: FlattenedCardItem[] = [];
+    const verseCards: FlattenedCardItem[] = [];
 
     for (const ayah of ayahsWithSegments) {
       const segs: Segment[] = ayah.segments;
+
+      // Full-Ayah card (one complete Ayah per full-height card with word-tap karaoke support)
+      verseCards.push({
+        id: `verse-${ayah.id}`,
+        text: ayah.text,
+        textTajweed: ayah.textTajweed,
+        audioUrl: ayah.audioUrl,
+        startTime: 0,
+        endTime: 9999,
+        ayahNumber: ayah.number,
+        pageNumber: ayah.pageNumber,
+        surahName: currentSurah.name,
+        isLastOfSegment: true,
+        isLastOfAyah: true,
+        segmentWords: ayah.words,
+      });
 
       // Track each word's containing vocal segment (for back-face segment flip & end-of-segment frame)
       const wordToSeg: Array<{ seg: Segment; isLastWordInSeg: boolean; segPosLabel?: string }> = [];
@@ -1352,10 +1428,10 @@ export default function App() {
       }
     }
 
-    return { word: wordCards, segment: segmentCards };
+    return { word: wordCards, segment: segmentCards, verse: verseCards };
   }, [currentSurah, ayahsWithSegments, wordMushaf, mirChunksMap, mirFailedKeys, elGamalSurahChunks]);
 
-  const items = cardsByMode[mode];
+  const items = cardsByMode[mode] ?? [];
 
   // Build deterministic mode-scoped SRS ID for any card
   const buildCardSrsId = useCallback(
@@ -1528,7 +1604,7 @@ export default function App() {
               upsertActiveMasteryPage(prev, {
                 surahId: currentSurah.number,
                 surahName: currentSurah.name,
-                mode,
+                mode: mode === 'word' ? 'word' : 'segment',
                 wordMushaf: mode === 'word' ? wordMushafRef.current : undefined,
                 pageNumber: refItem.pageNumber,
                 startIndex: expectedStart,
@@ -1597,6 +1673,8 @@ export default function App() {
     }
     playbackSessionRef.current = null;
     setIsPlaying(false);
+    lastActiveWordIndexRef.current = -1;
+    lastAudioProgressRef.current = 0;
     setActiveWordIndex(-1);
     setAudioProgress(0);
     setCurrentRepeatNum(1);
@@ -1694,9 +1772,12 @@ export default function App() {
         recoveryAttempts: 0,
       };
       playbackSessionRef.current = sessionObj;
+      const initialWordIdx = words && words.length > 0 ? 0 : -1;
+      lastActiveWordIndexRef.current = initialWordIdx;
+      lastAudioProgressRef.current = 0;
       setCurrentRepeatNum(1);
       setAudioProgress(0);
-      setActiveWordIndex(words && words.length > 0 ? 0 : -1);
+      setActiveWordIndex(initialWordIdx);
 
       const clearSegmentEndTimer = () => {
         if (segmentEndTimerRef.current !== null) {
@@ -1978,6 +2059,8 @@ export default function App() {
           audio.pause();
         }
         setIsPlaying(false);
+        lastActiveWordIndexRef.current = -1;
+        lastAudioProgressRef.current = 0;
         setActiveWordIndex(-1);
         setAudioProgress(0);
         setCurrentRepeatNum(1);
@@ -2048,10 +2131,8 @@ export default function App() {
             : Math.max(0.1, (audio.duration || 1) - session.startTime);
 
         if (isReadyToCheckEnd(session, now)) {
-          const progress = Math.min(1, Math.max(0, (now - session.startTime) / duration));
-          setAudioProgress(progress);
-
-          if (session.words && session.words.length > 0) {
+          const hasWords = Boolean(session.words && session.words.length > 0);
+          if (hasWords && session.words) {
             let matchedIdx = -1;
             for (let i = 0; i < session.words.length; i++) {
               const w = session.words[i];
@@ -2062,8 +2143,17 @@ export default function App() {
                 break;
               }
             }
-            if (matchedIdx !== -1) {
+            // Only trigger a React state update when the active word genuinely changes
+            if (matchedIdx !== -1 && matchedIdx !== lastActiveWordIndexRef.current) {
+              lastActiveWordIndexRef.current = matchedIdx;
               setActiveWordIndex(matchedIdx);
+            }
+          } else {
+            // Only update audioProgress coarsely (~4% steps) when no word timestamps exist
+            const progress = Math.min(1, Math.max(0, (now - session.startTime) / duration));
+            if (Math.abs(progress - lastAudioProgressRef.current) >= 0.04 || progress >= 0.99) {
+              lastAudioProgressRef.current = progress;
+              setAudioProgress(progress);
             }
           }
 
@@ -2853,7 +2943,7 @@ export default function App() {
               next = upsertActiveMasteryPage(next, {
                 surahId: currentSurah.number,
                 surahName: currentSurah.name,
-                mode: modeRef.current,
+                mode: modeRef.current === 'word' ? 'word' : 'segment',
                 wordMushaf: modeRef.current === 'word' ? wordMushafRef.current : undefined,
                 pageNumber: activePage,
                 startIndex: pStart,
@@ -3575,8 +3665,8 @@ export default function App() {
         return;
       }
 
-      // Record individual card progress strictly scoped to current mode ('word' vs 'segment')
-      const audioMeta = buildCardSrsAudioMeta(swipedItem, mode);
+      // Record individual card progress strictly scoped to current SRS mode ('word' vs 'segment')
+      const audioMeta = buildCardSrsAudioMeta(swipedItem, srsMode);
       const effectiveStatus: 'correct' | 'incorrect' = autoSmartReview ? status : 'correct';
       let nextProfile = recordMemorizationReview(profileRef.current, {
         surahId: currentSurah.number,
@@ -3584,7 +3674,7 @@ export default function App() {
         totalAyahs: currentSurah.ayahs.length,
         ayahNumber: swipedItem.ayahNumber,
         pageNumber: swipedItem.pageNumber,
-        mode,
+        mode: srsMode,
         itemId: cardItemId,
         text: swipedItem.text,
         textTajweed: swipedItem.textTajweed,
@@ -3642,7 +3732,7 @@ export default function App() {
       nextProfile = upsertActiveMasteryPage(nextProfile, {
         surahId: currentSurah.number,
         surahName: currentSurah.name,
-        mode,
+        mode: mode === 'word' ? 'word' : 'segment',
         wordMushaf: mode === 'word' ? wordMushafRef.current : undefined,
         pageNumber: activePageNum,
         startIndex: pageStartIdx,
@@ -3730,7 +3820,7 @@ export default function App() {
         groupId: isSrsReviewPass ? loop.reviewingGroupId || undefined : undefined,
         surahId: currentSurah.number,
         surahName: currentSurah.name,
-        mode,
+        mode: mode === 'word' ? 'word' : 'segment',
         wordMushaf: mode === 'word' ? wordMushafRef.current : undefined,
         groupKind: 'page',
         pageNumber: activePageNum,
@@ -4034,6 +4124,7 @@ export default function App() {
 
   // Auto-resume queued cumulative, page auto-listen, or continuous glide as soon as verse prefetch / silence analysis finishes
   useEffect(() => {
+    if (modeRef.current === 'verse') return;
     const mLoop = masteryLoopRef.current;
     if (
       !isActiveCardPreparing &&
@@ -4052,15 +4143,6 @@ export default function App() {
   useEffect(() => {
     stopCumulativeLoop();
   }, [selectedSurahId, mode, stopCumulativeLoop]);
-
-  // Wire continuous play advance ref
-  useEffect(() => {
-    advanceContinuousRef.current = () => {
-      if (currentIndex < itemsRef.current.length) {
-        triggerContinuousForwardGlide();
-      }
-    };
-  }, [currentIndex, triggerContinuousForwardGlide]);
 
   // Page-by-Page Automatic Mastery: Start Phase 1 (auto-lifting every card of the page bottom->top with recitation)
   const startPageAutoListen = useCallback(
@@ -4115,7 +4197,7 @@ export default function App() {
           upsertActiveMasteryPage(prev, {
             surahId: currentSurah.number,
             surahName: currentSurah.name,
-            mode: activeModeNow,
+            mode: activeModeNow === 'word' ? 'word' : 'segment',
             wordMushaf: activeModeNow === 'word' ? wordMushafRef.current : undefined,
             pageNumber: resolvedPage,
             startIndex: pageStart,
@@ -4773,6 +4855,7 @@ export default function App() {
         group.repetitions <= 0 || (group.masteryPercent ?? 100) < 100;
       if (!autoSmartReview) {
         setModeSettings((prev) => ({
+          ...prev,
           word: { ...prev.word, autoSmartReview: true },
           segment: { ...prev.segment, autoSmartReview: true },
         }));
@@ -4873,7 +4956,8 @@ export default function App() {
       const targetPage = targetList[safeIdx]?.pageNumber ?? null;
 
       setMode(nextMode);
-      if (autoSmartReview && targetPage !== null) {
+      const willUseSmartReview = nextMode !== 'verse' && rawAutoSmartReview;
+      if (willUseSmartReview && targetPage !== null) {
         const pStart = findPageStartIndex(targetList, targetPage);
         const pEnd = findPageEndIndex(targetList, targetPage);
         setCurrentIndex(pStart);
@@ -4882,7 +4966,7 @@ export default function App() {
       } else {
         setCurrentIndex(safeIdx);
         setHistory(
-          safeIdx > 0
+          nextMode !== 'verse' && safeIdx > 0
             ? Array.from({ length: Math.min(safeIdx, 15) }, (_, i) => ({
                 index: safeIdx - Math.min(safeIdx, 15) + i,
                 status: 'correct' as const,
@@ -4898,8 +4982,120 @@ export default function App() {
         );
       }
     },
-    [mode, autoSmartReview, cancelCascadingRewind, stopAudio, activeCardItem, topCardItem, cardsByMode]
+    [mode, rawAutoSmartReview, cancelCascadingRewind, stopAudio, activeCardItem, topCardItem, cardsByMode]
   );
+
+  // Full-Ayah mode ('verse'): horizontal finger-glued swipe (Right = Next Ayah, Left = Previous Ayah)
+  const handleVerseDragProgress = useCallback((progress: number, dragging: boolean) => {
+    if (mainColumnRef.current) {
+      mainColumnRef.current.style.zIndex = dragging ? '35' : '';
+    }
+    if (versePreviewRef.current) {
+      const scale = 0.965 + progress * 0.035;
+      const offsetY = 7 * (1 - progress);
+      versePreviewRef.current.style.transition = dragging
+        ? 'none'
+        : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      versePreviewRef.current.style.transform = `translateY(${offsetY.toFixed(2)}px) scale(${scale.toFixed(4)})`;
+    }
+  }, []);
+
+  const handleVerseSwipe = useCallback(
+    (direction: 'next' | 'prev', releaseState?: SwipeReleaseState): boolean => {
+      if (modeRef.current !== 'verse') return false;
+      const allCards = itemsRef.current;
+      const curIdx = currentIndex;
+      const curCard = allCards[curIdx];
+      if (!curCard) return false;
+
+      const targetIdx = direction === 'next' ? curIdx + 1 : curIdx - 1;
+      if (targetIdx < 0 || targetIdx >= allCards.length) return false;
+
+      const nextCard = allCards[targetIdx];
+      if (!nextCard) return false;
+
+      if (cumulativeLoopRef.current.active) {
+        stopCumulativeLoop();
+      }
+
+      // Unlock Web Audio synchronously inside pointer gesture so audio plays cleanly on mobile
+      if (!audioRef.current) {
+        audioRef.current = createBoostedAudioElement();
+      }
+      ensureAudioBoosterActive(audioRef.current, 'standard');
+
+      const viewportW = typeof window !== 'undefined' ? window.innerWidth : 440;
+      const exitX = (direction === 'next' ? 1 : -1) * Math.max(viewportW * 0.96, 440);
+      const initX = releaseState ? releaseState.x : direction === 'next' ? 24 : -24;
+      const initY = releaseState ? releaseState.y : 0;
+      const initRot = releaseState ? releaseState.rotate : direction === 'next' ? 2.4 : -2.4;
+      const speed = releaseState ? Math.abs(releaseState.vx) : 0;
+      const remainingRatio = Math.min(1, Math.abs(exitX - initX) / Math.max(240, Math.abs(exitX)));
+      const durationMs = Math.round(
+        Math.max(195, Math.min(295, 195 + remainingRatio * 95 - Math.min(70, speed * 0.055)))
+      );
+
+      if (verseFlyTimerRef.current !== null) {
+        window.clearTimeout(verseFlyTimerRef.current);
+      }
+      const flyKey = `verse-fly-${Date.now()}-${curIdx}-${direction}`;
+      setFlyingVerseCard({
+        key: flyKey,
+        item: curCard,
+        direction,
+        initialX: initX,
+        initialY: initY,
+        initialRotate: initRot,
+        exitX,
+        durationMs,
+      });
+
+      verseFlyTimerRef.current = window.setTimeout(() => {
+        verseFlyTimerRef.current = null;
+        setFlyingVerseCard((prev) => (prev && prev.key === flyKey ? null : prev));
+      }, durationMs + 20);
+
+      // Immediately land on the target Ayah card underneath (zero flicker!) and recite it
+      setCurrentIndex(targetIdx);
+      setVersePeekDirection('next');
+      playCardItem(nextCard, targetIdx, false);
+      return true;
+    },
+    [currentIndex, stopCumulativeLoop, playCardItem]
+  );
+
+  // Wire continuous play advance ref (supports both dual-card modes and Full-Ayah mode)
+  useEffect(() => {
+    advanceContinuousRef.current = () => {
+      if (modeRef.current === 'verse') {
+        if (currentIndex < itemsRef.current.length - 1) {
+          handleVerseSwipe('next');
+        }
+        return;
+      }
+      if (currentIndex < itemsRef.current.length) {
+        triggerContinuousForwardGlide();
+      }
+    };
+  }, [currentIndex, triggerContinuousForwardGlide, handleVerseSwipe]);
+
+  const handleVerseCardClick = useCallback(() => {
+    if (!activeCardItem) return;
+    if (isPlaying && audioRef.current) {
+      clearPlaybackWatchdogs();
+      cancelPendingFadePause(audioRef.current);
+      if (segmentEndTimerRef.current !== null) {
+        window.clearTimeout(segmentEndTimerRef.current);
+        segmentEndTimerRef.current = null;
+      }
+      audioRef.current.pause();
+      setIsPlaying(false);
+      return;
+    }
+    unlockBackgroundAudio();
+    resumeAudioContextIfNeeded();
+    playCardItem(activeCardItem, currentIndex, false);
+  }, [activeCardItem, isPlaying, clearPlaybackWatchdogs, playCardItem, currentIndex]);
 
   // Toggle Play / Pause from Settings, Spacebar, or Mobile Lock Screen
   const handleTogglePlayPause = useCallback(() => {
@@ -4929,6 +5125,13 @@ export default function App() {
     unlockBackgroundAudio();
     resumeAudioContextIfNeeded();
 
+    if (mode === 'verse') {
+      if (activeCardItem) {
+        playCardItem(activeCardItem, currentIndex, false);
+      }
+      return;
+    }
+
     if (!topCardItem && isContinuousPlay && activeCardItem) {
       triggerContinuousForwardGlide();
       return;
@@ -4940,6 +5143,7 @@ export default function App() {
 
     playCardItem(targetItem, targetIdx, isTopCardFlipped);
   }, [
+    mode,
     handleToggleCumulativePause,
     handleTogglePageAutoListenPause,
     isPlaying,
@@ -4992,7 +5196,12 @@ export default function App() {
     updateMediaSessionMetadata({
       title: `${surahLabel}${ayahSuffix}`,
       artist: readerLabel,
-      album: mode === 'word' ? 'حفظ القرآن · كلمة بكلمة' : 'حفظ القرآن · مقاطع صوتية',
+      album:
+        mode === 'word'
+          ? 'حفظ القرآن · كلمة بكلمة'
+          : mode === 'verse'
+            ? 'حفظ القرآن · الآية الكاملة'
+            : 'حفظ القرآن · مقاطع صوتية',
     });
   }, [currentSurah, topCardItem, activeCardItem, mode, wordMushaf, readerId]);
 
@@ -5106,23 +5315,25 @@ export default function App() {
     showToast(label, 'info');
   }, [repeatTarget, updateCurrentSetting, showToast]);
 
-  // Tap on individual word inside revealed segment card or flipped back face -> seek & play from that word
+  // Tap on individual word inside revealed segment card, flipped back face, or Full-Ayah card -> seek & play from that word
   const handleWordTapSeek = useCallback(
     (word: Word, wordIdx: number) => {
-      if (!topCardItem) return;
-      const url = topCardItem.segmentAudioUrl || topCardItem.audioUrl;
-      const end = topCardItem.segmentEndTime ?? topCardItem.endTime;
+      const targetCard = mode === 'verse' ? activeCardItem : topCardItem;
+      const targetIdx = mode === 'verse' ? currentIndex : (topHistoryEntry?.index ?? -1);
+      if (!targetCard) return;
+      const url = targetCard.segmentAudioUrl || targetCard.audioUrl;
+      const end = targetCard.segmentEndTime ?? targetCard.endTime;
       if (!url) return;
       setActiveWordIndex(wordIdx);
       playAudioSegment(
         url,
-        word.startTime ?? topCardItem.segmentStartTime ?? topCardItem.startTime,
+        word.startTime ?? targetCard.segmentStartTime ?? targetCard.startTime,
         end,
-        topCardItem.segmentWords,
-        topHistoryEntry?.index ?? -1
+        targetCard.segmentWords,
+        targetIdx
       );
     },
-    [topCardItem, topHistoryEntry, playAudioSegment]
+    [mode, activeCardItem, currentIndex, topCardItem, topHistoryEntry, playAudioSegment]
   );
 
   // Click on Top Revealed Card
@@ -5532,6 +5743,20 @@ export default function App() {
 
       if (isSettingsOpen || isReaderModalOpen || isOrnamentModalOpen || isSRSOpen || selectedAyahDetails || isAyahShareModalOpen) return;
 
+      if (mode === 'verse') {
+        if (e.key === 'ArrowRight' || e.key === 'Enter') {
+          e.preventDefault();
+          handleVerseSwipe('next');
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleVerseSwipe('prev');
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          handleTogglePlayPause();
+        }
+        return;
+      }
+
       if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'Enter') {
         e.preventDefault();
         handleAnimatedSwipe(e.key === 'ArrowUp' ? 'up' : 'right');
@@ -5572,6 +5797,7 @@ export default function App() {
     selectedAyahDetails,
     isAyahShareModalOpen,
     handleAnimatedSwipe,
+    handleVerseSwipe,
     handleUndo,
     handleTogglePlayPause,
     handleTopCardClick,
@@ -5581,7 +5807,12 @@ export default function App() {
 
   // Context slices for top & bottom fading text areas
   const topContextItems = useMemo(() => {
-    if (!showContextText || history.length === 0) return [];
+    if (!showContextText) return [];
+    if (mode === 'verse') {
+      if (currentIndex <= 0) return [];
+      return items.slice(Math.max(0, currentIndex - 2), currentIndex);
+    }
+    if (history.length === 0) return [];
     const windowSize = mode === 'word' ? 28 : 5;
     const startIdx = Math.max(0, currentIndex - windowSize);
     return items.slice(startIdx, currentIndex);
@@ -5589,7 +5820,7 @@ export default function App() {
 
   const bottomContextItems = useMemo(() => {
     if (!showContextText || currentIndex >= items.length) return [];
-    const windowSize = mode === 'word' ? 28 : 5;
+    const windowSize = mode === 'word' ? 28 : mode === 'verse' ? 2 : 5;
     return items.slice(currentIndex + 1, currentIndex + 1 + windowSize);
   }, [showContextText, mode, currentIndex, items]);
 
@@ -5706,7 +5937,7 @@ export default function App() {
         color: 'var(--app-text)',
       }}
     >
-      {/* Classic Background Pattern Harmonized with Theme Depth */}
+      {/* Classic Background Pattern Harmonized with Theme Depth (isolated GPU layer for zero repaint jitter) */}
       <img
         src="./assets/art-8-pattern.png"
         alt=""
@@ -5716,6 +5947,7 @@ export default function App() {
         }`}
         style={{
           opacity: 'var(--app-pattern-opacity)' as unknown as number,
+          transform: 'translateZ(0)',
           filter:
             theme === 'ivory'
               ? undefined
@@ -5901,7 +6133,8 @@ export default function App() {
         className={`w-full max-w-2xl h-full flex flex-col justify-between relative px-1.5 sm:px-3 ${
           flyingRewindCards.length > 0 ||
           flyingUpwardCards.length > 0 ||
-          Boolean(flyingForwardCard)
+          Boolean(flyingForwardCard) ||
+          Boolean(flyingVerseCard)
             ? 'z-[35]'
             : 'z-10'
         }`}
@@ -5936,11 +6169,257 @@ export default function App() {
           )}
         </div>
 
-        {/* Central Dual Sharp-Cornered Card Stack — strictly locked equal 50/50 card height */}
+        {/* Central Sharp-Cornered Card Stage — Full-Height Single Card in 'verse' mode, Dual 50/50 Stack otherwise */}
         <div
           ref={cardStackRef}
-          className="w-full flex-none h-[66vh] grid grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-2 z-10 relative"
+          className={`w-full flex-none h-[66vh] z-10 relative ${
+            mode === 'verse'
+              ? 'block'
+              : 'grid grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-2'
+          }`}
         >
+          {mode === 'verse' ? (
+            (() => {
+              const verseCard = activeCardItem || items[0] || null;
+              const versePeekIdx =
+                versePeekDirection === 'next' ? currentIndex + 1 : currentIndex - 1;
+              const versePeekCard =
+                versePeekIdx >= 0 && versePeekIdx < items.length ? items[versePeekIdx] : null;
+              const verseAyahObj =
+                (verseCard &&
+                  currentSurah?.ayahs.find((a) => a.number === verseCard.ayahNumber)) ||
+                null;
+              const verseMutashabihat = getMutashabihatForAyah(currentSurah, verseAyahObj);
+              const hasVerseNote = Boolean(
+                currentSurah &&
+                  verseCard &&
+                  profile.ayahNotes?.[getAyahNoteKey(currentSurah.number, verseCard.ayahNumber)]
+              );
+              const remainingAhead = Math.max(0, items.length - 1 - currentIndex);
+              const previousBehind = Math.max(0, currentIndex);
+
+              return (
+                <div
+                  className="relative w-full"
+                  style={{
+                    top: '-0.25cm',
+                    height: 'calc(100% + 0.5cm)',
+                  }}
+                >
+                  {/* Subtle Top Stack Depth (Previous Ayahs) */}
+                  {[3, 2, 1].map((offset) => {
+                    if (previousBehind < offset) return null;
+                    return (
+                      <div
+                        key={`verse-top-stack-${offset}`}
+                        className="parchment-card absolute inset-0 rounded-none border pointer-events-none overflow-hidden"
+                        style={{
+                          backgroundColor: 'var(--app-stack-paper)',
+                          borderColor: 'var(--app-stack-border)',
+                          boxShadow: 'var(--app-stack-shadow)',
+                          transform: `translateY(${-offset * 7}px) scale(${1 - offset * 0.035})`,
+                          opacity: 1 - offset * 0.16,
+                          zIndex: 4 - offset,
+                        }}
+                      />
+                    );
+                  })}
+
+                  {/* Subtle Bottom Stack Depth (Upcoming Ayahs) */}
+                  {[3, 2, 1].map((offset) => {
+                    if (remainingAhead < offset) return null;
+                    return (
+                      <div
+                        key={`verse-bottom-stack-${offset}`}
+                        className="parchment-card absolute inset-0 rounded-none border pointer-events-none overflow-hidden"
+                        style={{
+                          backgroundColor: 'var(--app-stack-paper)',
+                          borderColor: 'var(--app-stack-border)',
+                          boxShadow: 'var(--app-stack-shadow)',
+                          transform: `translateY(${offset * 7}px) scale(${1 - offset * 0.035})`,
+                          opacity: 1 - offset * 0.16,
+                          zIndex: 5 - offset,
+                        }}
+                      />
+                    );
+                  })}
+
+                  {/* Live Peek Preview Card Underneath (scales seamlessly into place during horizontal drag) */}
+                  {versePeekCard && (
+                    <div
+                      ref={versePreviewRef}
+                      className="absolute inset-0 z-10 pointer-events-none will-change-transform"
+                      style={{
+                        transform: 'translateY(7px) scale(0.965)',
+                      }}
+                    >
+                      <Card
+                        text={versePeekCard.text}
+                        textTajweed={versePeekCard.textTajweed}
+                        isTajweedEnabled={isTajweedEnabled}
+                        isBlurred={false}
+                        blurLevel={0}
+                        surahName={versePeekCard.surahName}
+                        ayahNumber={versePeekCard.ayahNumber}
+                        pageNumber={versePeekCard.pageNumber}
+                        isLastOfSegment={versePeekCard.isLastOfSegment}
+                        isLastOfAyah={versePeekCard.isLastOfAyah}
+                        ornamentStyle={ornamentStyle}
+                        hideFrame={!showEndOfAyahOrnament}
+                        mode="verse"
+                        theme={theme}
+                        fontSizeScale={fontSizeScale}
+                        segmentText={versePeekCard.segmentText}
+                        segmentTextTajweed={versePeekCard.segmentTextTajweed}
+                        segmentWords={versePeekCard.segmentWords}
+                      />
+                    </div>
+                  )}
+
+                  {/* Active Full-Height Ayah Card (Right swipe = Next Ayah, Left swipe = Previous Ayah) */}
+                  <div className="relative w-full h-full z-20">
+                    {verseCard ? (
+                      <HorizontalVerseCard
+                        key={`verse-card-${verseCard.id}`}
+                        canGoNext={currentIndex < items.length - 1}
+                        canGoPrev={currentIndex > 0}
+                        disabled={isLoading}
+                        onSwipeHorizontal={handleVerseSwipe}
+                        onPeekDirectionChange={setVersePeekDirection}
+                        onDragProgress={handleVerseDragProgress}
+                      >
+                        <Card
+                          text={verseCard.text}
+                          textTajweed={verseCard.textTajweed}
+                          isTajweedEnabled={isTajweedEnabled}
+                          isBlurred={false}
+                          blurLevel={0}
+                          onClick={handleVerseCardClick}
+                          surahName={verseCard.surahName}
+                          ayahNumber={verseCard.ayahNumber}
+                          pageNumber={verseCard.pageNumber}
+                          isLastOfSegment={verseCard.isLastOfSegment}
+                          isLastOfAyah={verseCard.isLastOfAyah}
+                          ornamentStyle={ornamentStyle}
+                          hideFrame={!showEndOfAyahOrnament}
+                          mode="verse"
+                          theme={theme}
+                          fontSizeScale={fontSizeScale}
+                          segmentText={verseCard.segmentText}
+                          segmentTextTajweed={verseCard.segmentTextTajweed}
+                          segmentWords={verseCard.segmentWords}
+                          activeWordIndex={isPlaying ? activeWordIndex : -1}
+                          onWordTap={handleWordTapSeek}
+                          onMetaClick={() => openAyahModal(verseCard.ayahNumber)}
+                          audioProgress={isPlaying ? audioProgress : 0}
+                          repeatIndicator={repeatIndicatorLabel}
+                          mutashabihatCount={verseMutashabihat.length}
+                          onOpenMutashabihat={
+                            verseAyahObj && verseMutashabihat.length > 0
+                              ? () => setMutashabihatAyah(verseAyahObj)
+                              : undefined
+                          }
+                          hasPersonalNote={hasVerseNote}
+                        />
+                      </HorizontalVerseCard>
+                    ) : (
+                      <div
+                        className="parchment-card w-full h-full rounded-none border flex flex-col items-center justify-center text-center px-6"
+                        style={{
+                          backgroundColor: 'var(--app-card)',
+                          backgroundImage: 'var(--app-card-sheen)',
+                          color: 'var(--app-card-text)',
+                          borderColor: 'var(--app-stack-border)',
+                          boxShadow: 'var(--app-card-shadow)',
+                        }}
+                      >
+                        <div className="font-amiri text-2xl sm:text-3xl font-bold">
+                          {currentSurah ? `سورة ${currentSurah.name}` : 'القرآن الكريم'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Flying Horizontal Swipe Exit Overlay (velocity-adapted glide right or left) */}
+                  {flyingVerseCard && (
+                    <motion.div
+                      key={flyingVerseCard.key}
+                      initial={{
+                        x: flyingVerseCard.initialX,
+                        y: flyingVerseCard.initialY,
+                        rotate: flyingVerseCard.initialRotate,
+                        scale: 1.012,
+                        opacity: 1,
+                      }}
+                      animate={{
+                        x: flyingVerseCard.exitX,
+                        y: flyingVerseCard.initialY + 18,
+                        rotate: flyingVerseCard.direction === 'next' ? 11 : -11,
+                        scale: 0.98,
+                        opacity: 0.35,
+                      }}
+                      transition={{
+                        duration: flyingVerseCard.durationMs / 1000,
+                        ease: [0.22, 1, 0.36, 1],
+                      }}
+                      className="absolute inset-0 pointer-events-none z-50 will-change-transform"
+                      style={{
+                        boxShadow: '0 24px 48px rgba(0, 0, 0, 0.28)',
+                      }}
+                    >
+                      <Card
+                        text={flyingVerseCard.item.text}
+                        textTajweed={flyingVerseCard.item.textTajweed}
+                        isTajweedEnabled={isTajweedEnabled}
+                        isBlurred={false}
+                        blurLevel={0}
+                        surahName={flyingVerseCard.item.surahName}
+                        ayahNumber={flyingVerseCard.item.ayahNumber}
+                        pageNumber={flyingVerseCard.item.pageNumber}
+                        isLastOfSegment={flyingVerseCard.item.isLastOfSegment}
+                        isLastOfAyah={flyingVerseCard.item.isLastOfAyah}
+                        ornamentStyle={ornamentStyle}
+                        hideFrame={!showEndOfAyahOrnament}
+                        mode="verse"
+                        theme={theme}
+                        fontSizeScale={fontSizeScale}
+                        segmentText={flyingVerseCard.item.segmentText}
+                        segmentTextTajweed={flyingVerseCard.item.segmentTextTajweed}
+                        segmentWords={flyingVerseCard.item.segmentWords}
+                      />
+                    </motion.div>
+                  )}
+
+                  {/* Bottom-Edge Menu FAB Anchored at the Center of the Full-Height Card Bottom Border */}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setIsSettingsOpen(true)}
+                    aria-label="الإعدادات والفهرس"
+                    className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 z-[35] w-11 h-11 rounded-full border-[1.5px] flex items-center justify-center hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--app-fab-bg)',
+                      color: 'var(--app-fab-text)',
+                      borderColor: 'var(--app-fab-border)',
+                      boxShadow: 'var(--app-fab-shadow)',
+                    }}
+                  >
+                    <BookOpen size={20} />
+                    {totalScheduledForMode > 0 && (
+                      <span
+                        className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full border-2"
+                        style={{
+                          backgroundColor: totalDueForMode > 0 ? '#d97706' : '#1f7a3e',
+                          borderColor: 'var(--app-fab-bg)',
+                        }}
+                      />
+                    )}
+                  </button>
+                </div>
+              );
+            })()
+          ) : (
+            <>
           {/* TOP CARD SLOT: Revealed / History Card (z-20 idle, z-40 via DOM ref while dragging down over bottom stack) */}
           <div
             ref={topSlotRef}
@@ -6561,11 +7040,15 @@ export default function App() {
               ))}
             </div>
           )}
+            </>
+          )}
         </div>
 
-        {/* Bottom Fading Context Lines — generous mt-8/mt-9 clears the 3-card downward stack completely */}
+        {/* Bottom Fading Context Lines — extra top margin in Full-Ayah mode clears the bottom-edge FAB cleanly */}
         <div
-          className="flex-1 min-h-0 flex flex-col justify-start overflow-hidden px-3 mt-8 sm:mt-9"
+          className={`flex-1 min-h-0 flex flex-col justify-start overflow-hidden px-3 ${
+            mode === 'verse' ? 'mt-11 sm:mt-12' : 'mt-8 sm:mt-9'
+          }`}
           style={{
             WebkitMaskImage: 'linear-gradient(to bottom, black 62%, transparent 100%)',
             maskImage: 'linear-gradient(to bottom, black 62%, transparent 100%)',
@@ -6594,30 +7077,32 @@ export default function App() {
         </div>
       </main>
 
-      {/* Theme-Harmonized Centered Floating Settings & Index Medallion */}
-      <button
-        type="button"
-        onClick={() => setIsSettingsOpen(true)}
-        aria-label="الإعدادات والفهرس"
-        className="fixed top-1/2 left-1/2 z-20 -translate-x-1/2 -translate-y-1/2 w-11 h-11 rounded-full border-[1.5px] flex items-center justify-center hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
-        style={{
-          backgroundColor: 'var(--app-fab-bg)',
-          color: 'var(--app-fab-text)',
-          borderColor: 'var(--app-fab-border)',
-          boxShadow: 'var(--app-fab-shadow)',
-        }}
-      >
-        <BookOpen size={20} />
-        {totalScheduledForMode > 0 && (
-          <span
-            className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full border-2"
-            style={{
-              backgroundColor: totalDueForMode > 0 ? '#d97706' : '#1f7a3e',
-              borderColor: 'var(--app-fab-bg)',
-            }}
-          />
-        )}
-      </button>
+      {/* Theme-Harmonized Centered Floating Settings & Index Medallion (Dual-Card Modes only) */}
+      {mode !== 'verse' && (
+        <button
+          type="button"
+          onClick={() => setIsSettingsOpen(true)}
+          aria-label="الإعدادات والفهرس"
+          className="fixed top-1/2 left-1/2 z-20 -translate-x-1/2 -translate-y-1/2 w-11 h-11 rounded-full border-[1.5px] flex items-center justify-center hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--app-fab-bg)',
+            color: 'var(--app-fab-text)',
+            borderColor: 'var(--app-fab-border)',
+            boxShadow: 'var(--app-fab-shadow)',
+          }}
+        >
+          <BookOpen size={20} />
+          {totalScheduledForMode > 0 && (
+            <span
+              className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full border-2"
+              style={{
+                backgroundColor: totalDueForMode > 0 ? '#d97706' : '#1f7a3e',
+                borderColor: 'var(--app-fab-bg)',
+              }}
+            />
+          )}
+        </button>
+      )}
 
       {/* Loading Overlay (z-[45] strictly below Settings Modal z-50 so switching inside Settings never flashes) */}
       <AnimatePresence>
@@ -6626,7 +7111,8 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[45] bg-black/35 backdrop-blur-[2px] flex items-center justify-center pointer-events-none"
+            transition={{ duration: 0.14 }}
+            className="fixed inset-0 z-[45] bg-black/40 flex items-center justify-center pointer-events-none"
           >
             <div
               className="px-5 py-3 rounded-xl shadow-xl flex items-center gap-3 text-sm font-medium"
@@ -6649,14 +7135,15 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
             onClick={() => setIsSettingsOpen(false)}
-            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+            className="fixed inset-0 z-50 bg-black/62 flex items-center justify-center p-3 sm:p-4"
           >
             <motion.div
-              initial={{ scale: 0.96, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.96, opacity: 0 }}
-              transition={{ duration: 0.18 }}
+              initial={{ y: 10, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 8, opacity: 0 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-md max-h-[90dvh] rounded-2xl shadow-2xl border flex flex-col overflow-hidden"
               style={{
@@ -6710,9 +7197,9 @@ export default function App() {
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar">
-                {/* Mode Toggle: تحفيظ | مقطع (Instant Switching) */}
+                {/* Mode Toggle: كلمة بكلمة | مقطع صوتي | آية كاملة (Instant Switching) */}
                 <div
-                  className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border"
+                  className="grid grid-cols-3 gap-1 p-1 rounded-xl border"
                   style={{
                     backgroundColor: 'var(--app-modal-surface)',
                     borderColor: 'var(--app-modal-border)',
@@ -6721,24 +7208,35 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleSwitchMode('word')}
-                    className="py-2 rounded-lg text-sm font-bold transition-colors cursor-pointer"
+                    className="py-2 px-1 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
                     style={{
                       backgroundColor: mode === 'word' ? 'var(--app-button)' : 'transparent',
                       color: mode === 'word' ? 'var(--app-button-text)' : 'var(--app-modal-muted)',
                     }}
                   >
-                    تحفيظ (كلمة بكلمة)
+                    كلمة بكلمة
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSwitchMode('segment')}
-                    className="py-2 rounded-lg text-sm font-bold transition-colors cursor-pointer"
+                    className="py-2 px-1 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
                     style={{
                       backgroundColor: mode === 'segment' ? 'var(--app-button)' : 'transparent',
                       color: mode === 'segment' ? 'var(--app-button-text)' : 'var(--app-modal-muted)',
                     }}
                   >
                     مقطع صوتي
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('verse')}
+                    className="py-2 px-1 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
+                    style={{
+                      backgroundColor: mode === 'verse' ? 'var(--app-button)' : 'transparent',
+                      color: mode === 'verse' ? 'var(--app-button-text)' : 'var(--app-modal-muted)',
+                    }}
+                  >
+                    آية كاملة
                   </button>
                 </div>
 
@@ -6816,7 +7314,8 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Cumulative Sequential Linking (التكرار التراكمي: ١ ← ٢ ← ١+٢ ← ٣ ← ١+٢+٣) */}
+                {/* Cumulative Sequential Linking (Dual-Card Modes) */}
+                {mode !== 'verse' && (
                 <div
                   className="p-3 rounded-xl border space-y-2.5"
                   style={{
@@ -6921,6 +7420,7 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+                )}
 
                 {/* Sliders + Reciters & Context Controls */}
                 <div
@@ -6966,29 +7466,35 @@ export default function App() {
 
                   {/* Blur + Context Toggle */}
                   <div className="flex items-center gap-3">
-                    <div className="flex-1">
-                      <div className="flex justify-between text-xs font-medium mb-1">
-                        <span>التمويه</span>
-                        <span>
-                          {blurLevel === 0
-                            ? 'واضح'
-                            : blurLevel >= 10
-                              ? 'إخفاء تام'
-                              : toArabicDigits(blurLevel)}
-                        </span>
+                    {mode !== 'verse' ? (
+                      <div className="flex-1">
+                        <div className="flex justify-between text-xs font-medium mb-1">
+                          <span>التمويه</span>
+                          <span>
+                            {blurLevel === 0
+                              ? 'واضح'
+                              : blurLevel >= 10
+                                ? 'إخفاء تام'
+                                : toArabicDigits(blurLevel)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="10"
+                          step="1"
+                          value={blurLevel}
+                          onChange={(e) =>
+                            updateCurrentSetting('blurLevel', parseInt(e.target.value, 10))
+                          }
+                          className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-[var(--app-button)] bg-black/15"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="10"
-                        step="1"
-                        value={blurLevel}
-                        onChange={(e) =>
-                          updateCurrentSetting('blurLevel', parseInt(e.target.value, 10))
-                        }
-                        className="w-full h-1.5 rounded-lg appearance-none cursor-pointer accent-[var(--app-button)] bg-black/15"
-                      />
-                    </div>
+                    ) : (
+                      <div className="flex-1 text-xs font-medium" style={{ color: 'var(--app-modal-muted)' }}>
+                        اسحب يميناً للآية التالية ويساراً للآية السابقة
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => updateCurrentSetting('showContextText', !showContextText)}
@@ -7066,13 +7572,16 @@ export default function App() {
                           : wordMushaf === 'hisham_al_gamal'
                             ? 'الشيخ هشام الجمل · تلاوة معلمة كلمة بكلمة'
                             : 'مصحف الكلمات المنفردة · نطق مستقل لكل كلمة'
-                        : `${currentReaderName} · جودة عالية وتقسيم بالوقفات الصوتية`}
+                        : mode === 'verse'
+                          ? `${currentReaderName} · تلاوة الآية كاملة بجودة عالية`
+                          : `${currentReaderName} · جودة عالية وتقسيم بالوقفات الصوتية`}
                     </span>
-                    {topCardItem && (
+                    {(mode === 'verse' ? activeCardItem : topCardItem) && (
                       <button
                         type="button"
                         onClick={() => {
-                          openAyahModal(topCardItem.ayahNumber);
+                          const targetCard = mode === 'verse' ? activeCardItem : topCardItem;
+                          if (targetCard) openAyahModal(targetCard.ayahNumber);
                           setIsSettingsOpen(false);
                         }}
                         className="font-bold hover:underline cursor-pointer shrink-0"
@@ -7232,6 +7741,7 @@ export default function App() {
                       onClick={() => {
                         const nextVal = !autoSmartReview;
                         setModeSettings((prev) => ({
+                          ...prev,
                           word: { ...prev.word, autoSmartReview: nextVal },
                           segment: { ...prev.segment, autoSmartReview: nextVal },
                         }));
@@ -7462,13 +7972,15 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
             onClick={() => setIsReaderModalOpen(false)}
-            className="fixed inset-0 z-[55] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-[55] bg-black/62 flex items-center justify-center p-4"
           >
             <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
+              initial={{ y: 10, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 8, opacity: 0 }}
+              transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-sm rounded-2xl shadow-2xl border p-4 space-y-3"
               style={{
@@ -7536,6 +8048,7 @@ export default function App() {
                             setModeSettings((prev) => ({
                               word: { ...prev.word, readerId: r.id },
                               segment: { ...prev.segment, readerId: r.id },
+                              verse: { ...prev.verse, readerId: r.id },
                             }));
                             setIsReaderModalOpen(false);
                           }}
@@ -7587,13 +8100,15 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
             onClick={() => setIsOrnamentModalOpen(false)}
-            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
+            className="fixed inset-0 z-50 bg-black/68 flex items-center justify-center p-2 sm:p-4"
           >
             <motion.div
-              initial={{ scale: 0.96, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.96, opacity: 0 }}
+              initial={{ y: 10, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 8, opacity: 0 }}
+              transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="w-full max-w-lg max-h-[90dvh] rounded-2xl shadow-2xl border flex flex-col overflow-hidden"
               style={{
@@ -8137,7 +8652,7 @@ export default function App() {
               totalAyahs: currentSurah.ayahs.length,
               ayahNumber: weakAyah.number,
               pageNumber: weakAyah.pageNumber,
-              mode,
+              mode: srsMode,
               itemId: `${currentSurah.number}:link:${weakAyah.number}`,
               text: weakAyah.text,
               textTajweed: weakAyah.textTajweed,
@@ -8175,7 +8690,8 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+            transition={{ duration: 0.14 }}
+            className="fixed inset-0 z-50 bg-black/68 flex items-center justify-center p-3 sm:p-6"
           >
             <div
               className="w-full max-w-2xl h-[86dvh] rounded-2xl p-4 sm:p-5 border shadow-2xl overflow-hidden"
@@ -8186,7 +8702,7 @@ export default function App() {
               }}
             >
               <SRSDrillView
-                mode={mode}
+                mode={srsMode}
                 dueNowItems={nowDueSrsItems}
                 allItems={allSrsItems}
                 dueGroups={dueSrsGroups}
