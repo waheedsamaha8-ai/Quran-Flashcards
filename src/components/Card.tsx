@@ -570,7 +570,7 @@ const Card: React.FC<CardProps> = ({
     return (
       <div
         onClick={onClick}
-        className={`relative w-full h-full perspective-1000 select-none ${className}`}
+        className={`relative w-full h-full perspective-1000 select-none touch-none ${className}`}
         style={{ borderRadius: 0 }}
       >
         <div
@@ -606,14 +606,18 @@ const Card: React.FC<CardProps> = ({
             {renderTopRightMutashabih()}
 
             <div
-              className={`relative z-20 w-full h-full flex flex-col items-center ${
-                isMultiWordCard
+              className={`relative z-20 w-full h-full flex flex-col items-center touch-none ${
+                isMultiWordCard && !isBlurred
                   ? showEndOfAyahOrnament
                     ? 'py-9 overflow-y-auto no-scrollbar'
                     : 'py-7 overflow-y-auto no-scrollbar'
-                  : showEndOfAyahOrnament
-                    ? 'py-8 justify-center overflow-hidden'
-                    : 'py-5 justify-center overflow-hidden'
+                  : isMultiWordCard
+                    ? showEndOfAyahOrnament
+                      ? 'py-9 overflow-hidden'
+                      : 'py-7 overflow-hidden'
+                    : showEndOfAyahOrnament
+                      ? 'py-8 justify-center overflow-hidden'
+                      : 'py-5 justify-center overflow-hidden'
               }`}
             >
               <span
@@ -673,7 +677,7 @@ const Card: React.FC<CardProps> = ({
             {renderTajweedStrip(backTajweedRules)}
 
             <div
-              className={`relative z-20 w-full h-full flex flex-col items-center ${
+              className={`relative z-20 w-full h-full flex flex-col items-center touch-none ${
                 showEndOfAyahOrnament ? 'py-9' : 'py-7'
               } overflow-y-auto no-scrollbar`}
             >
@@ -708,9 +712,9 @@ const Card: React.FC<CardProps> = ({
   const useInteractiveWords = !isWordMode && !effectivelyBlurred && segmentWords && segmentWords.length > 0;
 
   return (
-    <div
+      <div
       onClick={onClick}
-      className={`parchment-card relative w-full h-full rounded-none flex items-center justify-center overflow-hidden ${
+      className={`parchment-card relative w-full h-full rounded-none flex items-center justify-center overflow-hidden touch-none ${
         showEndOfAyahOrnament ? 'px-3.5 sm:px-4' : 'px-3 sm:px-3.5'
       } select-none ${frameBorderClass} ${className}`}
       style={{
@@ -737,9 +741,9 @@ const Card: React.FC<CardProps> = ({
       {renderTopRightMutashabih()}
 
       <div
-        className={`relative z-20 w-full h-full flex flex-col items-center ${
+        className={`relative z-20 w-full h-full flex flex-col items-center touch-none ${
           showEndOfAyahOrnament ? 'py-9' : 'py-7'
-        } overflow-y-auto no-scrollbar`}
+        } ${isBlurred ? 'overflow-hidden' : 'overflow-y-auto no-scrollbar'}`}
       >
         <div
           dir="rtl"

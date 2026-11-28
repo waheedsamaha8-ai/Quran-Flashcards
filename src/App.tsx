@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { motion, AnimatePresence, PanInfo } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Play,
   Pause,
@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import Card from './components/Card';
-import DraggableCard, { SwipeReleaseState } from './components/DraggableCard';
+import DraggableCard, { TopPullCard, SwipeReleaseState } from './components/DraggableCard';
 import SRSDrillView from './components/SRSDrillView';
 import MasteryHeatmapModal from './components/MasteryHeatmapModal';
 import MutashabihatModal from './components/MutashabihatModal';
@@ -507,16 +507,55 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   // End-of-Ayah pull-down cascading rewind, bottom-card drag-up layering & upward glide overlays
-  const [isDraggingTopCard, setIsDraggingTopCard] = useState(false);
-  const [isDraggingBottomCard, setIsDraggingBottomCard] = useState(false);
   const [flyingRewindCards, setFlyingRewindCards] = useState<FlyingRewindCard[]>([]);
   const [flyingForwardCard, setFlyingForwardCard] = useState<FlyingForwardCard | null>(null);
   const [flyingUpwardCards, setFlyingUpwardCards] = useState<FlyingUpwardPullCard[]>([]);
   const [isCascadingRewind, setIsCascadingRewind] = useState(false);
+  const mainColumnRef = useRef<HTMLElement | null>(null);
   const cardStackRef = useRef<HTMLDivElement | null>(null);
   const topSlotRef = useRef<HTMLDivElement | null>(null);
   const bottomSlotRef = useRef<HTMLDivElement | null>(null);
+  const bottomPreviewRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingTopRef = useRef(false);
+  const isDraggingBottomRef = useRef(false);
   const rewindTimersRef = useRef<number[]>([]);
+
+  // Zero-re-render DOM elevation while dragging so grabbing a card NEVER triggers a React tree render
+  const syncDragLayeringDOM = useCallback(() => {
+    const anyDrag = isDraggingTopRef.current || isDraggingBottomRef.current;
+    if (mainColumnRef.current) {
+      mainColumnRef.current.style.zIndex = anyDrag ? '35' : '';
+    }
+    if (topSlotRef.current) {
+      topSlotRef.current.style.zIndex = isDraggingTopRef.current ? '40' : '';
+    }
+    if (bottomSlotRef.current) {
+      bottomSlotRef.current.style.zIndex = isDraggingBottomRef.current ? '40' : '';
+    }
+    if (bottomPreviewRef.current) {
+      bottomPreviewRef.current.style.transform = isDraggingBottomRef.current
+        ? 'translateY(3px) scale(0.985)'
+        : 'translateY(7px) scale(0.965)';
+    }
+  }, []);
+
+  const handleTopDragStateChange = useCallback(
+    (dragging: boolean) => {
+      if (isDraggingTopRef.current === dragging) return;
+      isDraggingTopRef.current = dragging;
+      syncDragLayeringDOM();
+    },
+    [syncDragLayeringDOM]
+  );
+
+  const handleBottomDragStateChange = useCallback(
+    (dragging: boolean) => {
+      if (isDraggingBottomRef.current === dragging) return;
+      isDraggingBottomRef.current = dragging;
+      syncDragLayeringDOM();
+    },
+    [syncDragLayeringDOM]
+  );
   const forwardGlideTimersRef = useRef<number[]>([]);
   const continuousAdvanceDelayRef = useRef<number | null>(null);
   const cumulativeDelayTimerRef = useRef<number | null>(null);
@@ -701,8 +740,8 @@ export default function App() {
     setFlyingRewindCards([]);
     setFlyingUpwardCards([]);
     setIsCascadingRewind(false);
-    setIsDraggingTopCard(false);
-  }, [cancelForwardGlide, clearPendingSrsLaunch, clearPendingMasteryRewind]);
+    handleTopDragStateChange(false);
+  }, [cancelForwardGlide, clearPendingSrsLaunch, clearPendingMasteryRewind, handleTopDragStateChange]);
 
   // Cancel any queued continuous-play advance if user turns off continuous mode
   useEffect(() => {
@@ -3789,9 +3828,9 @@ export default function App() {
 
   // Smooth effortless bottom-to-top card glide on ANY manual swipe (right, left, or up!)
   const handleAnimatedSwipe = useCallback(
-    (direction: 'up' | 'down' | 'left' | 'right', releaseState?: SwipeReleaseState) => {
+    (direction: 'up' | 'down' | 'left' | 'right', releaseState?: SwipeReleaseState): boolean => {
       if (isCascadingRewind || isMasteryTransitioningRef.current || isForwardGlidingRef.current) {
-        return;
+        return false;
       }
 
       // If a page mastery rewind was queued waiting for the final audio clip, launch it cleanly now
@@ -3799,15 +3838,15 @@ export default function App() {
         const pendingRewind = pendingMasteryRewindRef.current;
         clearPendingMasteryRewind();
         launchPendingMasteryRewindRef.current(pendingRewind);
-        return;
+        return true;
       }
 
-      if (!activeCardItem || !currentSurah || isActiveCardPreparing) return;
+      if (!activeCardItem || !currentSurah || isActiveCardPreparing) return false;
 
       const loop = masteryLoopRef.current;
       // Ignore manual swipes during Page Automatic Listening or while Page Completed card is shown
       if (autoSmartReview && (loop.phase === 'page_auto_listen' || loop.phase === 'page_completed')) {
-        return;
+        return false;
       }
 
       // Manual swipe exits automated Cumulative Sequential Linking cleanly
@@ -3837,7 +3876,17 @@ export default function App() {
 
       const glideItem = activeCardItem;
       const glideIndex = currentIndex;
-      const durationMs = 340;
+
+      // Adapt glide duration naturally to remaining travel distance & flick velocity for fluid handoff
+      let durationMs = 285;
+      if (releaseState) {
+        const totalDist = Math.max(120, Math.abs(travelY));
+        const remainingY = Math.abs(travelY - releaseState.y);
+        const speed = Math.hypot(releaseState.vx, releaseState.vy);
+        const distFactor = Math.min(1, remainingY / totalDist);
+        const speedBonus = Math.min(75, speed * 0.065);
+        durationMs = Math.round(Math.max(185, Math.min(295, 195 + distFactor * 95 - speedBonus)));
+      }
       const flyKey = `manual-${Date.now()}-${glideIndex}-${glideItem.id}`;
 
       const defaultX = direction === 'right' ? 28 : direction === 'left' ? -28 : 0;
@@ -3864,7 +3913,7 @@ export default function App() {
         setFlyingForwardCard((prev) =>
           prev && prev.key === flyKey ? { ...prev, isRevealed: true } : prev
         );
-      }, 42);
+      }, 36);
 
       const landTimer = window.setTimeout(() => {
         forwardGlideTimersRef.current = [];
@@ -3875,6 +3924,7 @@ export default function App() {
       }, durationMs);
 
       forwardGlideTimersRef.current = [revealTimer, landTimer];
+      return true;
     },
     [
       isCascadingRewind,
@@ -5115,44 +5165,44 @@ export default function App() {
   ]);
 
   // Dragging down on top card -> Pull OVER bottom stack & cascade entire Ayah card-by-card on end-of-Ayah card
-  const handleTopCardDragEnd = useCallback(
-    (_e: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-      setIsDraggingTopCard(false);
-      if (isCascadingRewind || isMasteryTransitioningRef.current) return;
+  const handleTopCardPullDown = useCallback(
+    (offsetY: number): boolean => {
+      handleTopDragStateChange(false);
+      if (isCascadingRewind || isMasteryTransitioningRef.current) return false;
       const loop = masteryLoopRef.current;
       if (autoSmartReview && (loop.phase === 'page_auto_listen' || loop.phase === 'page_completed')) {
-        return;
+        return false;
       }
-      if (info.offset.y > 80) {
-        if (history.length === 0 || !topCardItem) return;
-        if (cumulativeLoopRef.current.active) {
-          stopCumulativeLoop();
-        }
-
-        const minAllowedIdx = autoSmartReview ? loop.pageStartIndex : 0;
-
-        if (topCardItem.isLastOfAyah) {
-          const targetAyah = topCardItem.ayahNumber;
-          const ayahEntries: HistoryEntry[] = [];
-          for (let i = history.length - 1; i >= 0; i--) {
-            const entry = history[i];
-            if (entry.index < minAllowedIdx) break;
-            const card = items[entry.index];
-            if (!card || card.ayahNumber !== targetAyah) break;
-            ayahEntries.push(entry);
-          }
-          if (ayahEntries.length > 0) {
-            triggerCascadingRewind(ayahEntries, info.offset.y, undefined, undefined, true);
-            return;
-          }
-        }
-
-        const lastEntry = history[history.length - 1];
-        if (lastEntry.index < minAllowedIdx) return;
-        triggerCascadingRewind([lastEntry], info.offset.y, undefined, undefined, true);
+      if (history.length === 0 || !topCardItem) return false;
+      if (cumulativeLoopRef.current.active) {
+        stopCumulativeLoop();
       }
+
+      const minAllowedIdx = autoSmartReview ? loop.pageStartIndex : 0;
+
+      if (topCardItem.isLastOfAyah) {
+        const targetAyah = topCardItem.ayahNumber;
+        const ayahEntries: HistoryEntry[] = [];
+        for (let i = history.length - 1; i >= 0; i--) {
+          const entry = history[i];
+          if (entry.index < minAllowedIdx) break;
+          const card = items[entry.index];
+          if (!card || card.ayahNumber !== targetAyah) break;
+          ayahEntries.push(entry);
+        }
+        if (ayahEntries.length > 0) {
+          triggerCascadingRewind(ayahEntries, offsetY, undefined, undefined, true);
+          return true;
+        }
+      }
+
+      const lastEntry = history[history.length - 1];
+      if (lastEntry.index < minAllowedIdx) return false;
+      triggerCascadingRewind([lastEntry], offsetY, undefined, undefined, true);
+      return true;
     },
     [
+      handleTopDragStateChange,
       isCascadingRewind,
       autoSmartReview,
       history,
@@ -5658,14 +5708,19 @@ export default function App() {
     >
       {/* Classic Background Pattern Harmonized with Theme Depth */}
       <img
-        src="https://raw.githubusercontent.com/waheedsamaha8-ai/imge/c251726092e6e8a441be035f335db005fa858fa2/ART-8.png"
+        src="./assets/art-8-pattern.png"
         alt=""
         aria-hidden="true"
-        referrerPolicy="no-referrer"
         className={`fixed inset-0 w-full h-full object-cover pointer-events-none select-none z-0 ${
-          theme === 'ivory' ? 'mix-blend-multiply' : 'mix-blend-soft-light'
+          theme === 'ivory' ? 'mix-blend-multiply' : 'mix-blend-screen'
         }`}
-        style={{ opacity: 'var(--app-pattern-opacity)' as unknown as number }}
+        style={{
+          opacity: 'var(--app-pattern-opacity)' as unknown as number,
+          filter:
+            theme === 'ivory'
+              ? undefined
+              : 'brightness(1.55) sepia(0.32) saturate(1.15)',
+        }}
       />
 
       {/* Compact Floating Control Bar ONLY while Cumulative Sequential Linking is active */}
@@ -5842,9 +5897,8 @@ export default function App() {
 
       {/* Main Centered Distraction-Free Column (Original max-w-2xl Architecture) */}
       <main
+        ref={mainColumnRef}
         className={`w-full max-w-2xl h-full flex flex-col justify-between relative px-1.5 sm:px-3 ${
-          isDraggingTopCard ||
-          isDraggingBottomCard ||
           flyingRewindCards.length > 0 ||
           flyingUpwardCards.length > 0 ||
           Boolean(flyingForwardCard)
@@ -5887,10 +5941,10 @@ export default function App() {
           ref={cardStackRef}
           className="w-full flex-none h-[66vh] grid grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-2 z-10 relative"
         >
-          {/* TOP CARD SLOT: Revealed / History Card (z-20 idle, z-40 while dragging down over bottom stack) */}
+          {/* TOP CARD SLOT: Revealed / History Card (z-20 idle, z-40 via DOM ref while dragging down over bottom stack) */}
           <div
             ref={topSlotRef}
-            className={`relative h-full min-h-0 ${isDraggingTopCard ? 'z-40' : 'z-20'}`}
+            className="relative h-full min-h-0 z-20"
             style={{ transform: 'translateY(-0.25cm)' }}
           >
             {/* 3-Card Stack Depth Behind Top Card */}
@@ -5927,63 +5981,59 @@ export default function App() {
                   return (
                     <motion.div
                       key={`top-card-${topCardItem.id}`}
-                      drag={isCascadingRewind ? false : 'y'}
-                      dragConstraints={{ top: 0, bottom: 320 }}
-                      dragSnapToOrigin
-                      dragElastic={0.18}
-                      whileDrag={{
-                        scale: 1.015,
-                        boxShadow: '0 15px 30px rgba(0, 0, 0, 0.22)',
-                      }}
-                      onDragStart={() => setIsDraggingTopCard(true)}
-                      onDragEnd={handleTopCardDragEnd}
                       initial={skipTopEntryAnim ? { opacity: 1, y: 0 } : { opacity: 0.9, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={skipTopEntryAnim ? { duration: 0 } : { duration: 0.18 }}
+                      transition={skipTopEntryAnim ? { duration: 0 } : { duration: 0.16 }}
                       onAnimationComplete={() => {
                         if (skipTopEntryAnimIdRef.current === topCardItem.id) {
                           skipTopEntryAnimIdRef.current = null;
                         }
                       }}
-                      className="w-full h-full cursor-pointer touch-none"
+                      className="w-full h-full"
                     >
-                      <Card
-                        text={topCardItem.text}
-                        textTajweed={topCardItem.textTajweed}
-                        isTajweedEnabled={isTajweedEnabled}
-                        isBlurred={false}
-                        blurLevel={0}
-                        onClick={handleTopCardClick}
-                        surahName={topCardItem.surahName}
-                        ayahNumber={topCardItem.ayahNumber}
-                        pageNumber={topCardItem.pageNumber}
-                        segmentPositionLabel={topCardItem.segmentPositionLabel}
-                        isLastOfSegment={topCardItem.isLastOfSegment}
-                        isLastOfAyah={topCardItem.isLastOfAyah}
-                        ornamentStyle={ornamentStyle}
-                        hideFrame={!showEndOfAyahOrnament}
-                        mode={mode}
-                        theme={theme}
-                        fontSizeScale={fontSizeScale}
-                        segmentText={topCardItem.segmentText}
-                        segmentTextTajweed={topCardItem.segmentTextTajweed}
-                        segmentWords={topCardItem.segmentWords}
-                        isFlipped={isTopCardFlipped}
-                        activeWordIndex={
-                          isPlaying && (mode === 'segment' || isTopCardFlipped) ? activeWordIndex : -1
-                        }
-                        onWordTap={handleWordTapSeek}
-                        onMetaClick={() => openAyahModal(topCardItem.ayahNumber)}
-                        audioProgress={isPlaying ? audioProgress : 0}
-                        repeatIndicator={repeatIndicatorLabel}
-                        mutashabihatCount={topMutashabihat.length}
-                        onOpenMutashabihat={
-                          topAyahObj && topMutashabihat.length > 0
-                            ? () => setMutashabihatAyah(topAyahObj)
-                            : undefined
-                        }
-                        hasPersonalNote={hasTopNote}
-                      />
+                      <TopPullCard
+                        disabled={isCascadingRewind}
+                        onPullDown={handleTopCardPullDown}
+                        onDragStateChange={handleTopDragStateChange}
+                      >
+                        <Card
+                          text={topCardItem.text}
+                          textTajweed={topCardItem.textTajweed}
+                          isTajweedEnabled={isTajweedEnabled}
+                          isBlurred={false}
+                          blurLevel={0}
+                          onClick={handleTopCardClick}
+                          surahName={topCardItem.surahName}
+                          ayahNumber={topCardItem.ayahNumber}
+                          pageNumber={topCardItem.pageNumber}
+                          segmentPositionLabel={topCardItem.segmentPositionLabel}
+                          isLastOfSegment={topCardItem.isLastOfSegment}
+                          isLastOfAyah={topCardItem.isLastOfAyah}
+                          ornamentStyle={ornamentStyle}
+                          hideFrame={!showEndOfAyahOrnament}
+                          mode={mode}
+                          theme={theme}
+                          fontSizeScale={fontSizeScale}
+                          segmentText={topCardItem.segmentText}
+                          segmentTextTajweed={topCardItem.segmentTextTajweed}
+                          segmentWords={topCardItem.segmentWords}
+                          isFlipped={isTopCardFlipped}
+                          activeWordIndex={
+                            isPlaying && (mode === 'segment' || isTopCardFlipped) ? activeWordIndex : -1
+                          }
+                          onWordTap={handleWordTapSeek}
+                          onMetaClick={() => openAyahModal(topCardItem.ayahNumber)}
+                          audioProgress={isPlaying ? audioProgress : 0}
+                          repeatIndicator={repeatIndicatorLabel}
+                          mutashabihatCount={topMutashabihat.length}
+                          onOpenMutashabihat={
+                            topAyahObj && topMutashabihat.length > 0
+                              ? () => setMutashabihatAyah(topAyahObj)
+                              : undefined
+                          }
+                          hasPersonalNote={hasTopNote}
+                        />
+                      </TopPullCard>
                     </motion.div>
                   );
                 })()
@@ -6021,10 +6071,10 @@ export default function App() {
             </div>
           </div>
 
-          {/* BOTTOM CARD SLOT: Active / Blurred Draggable Card (z-10 idle, z-40 while dragging upward OVER top stack) */}
+          {/* BOTTOM CARD SLOT: Active / Blurred Draggable Card (z-10 idle, z-40 via DOM ref while dragging upward OVER top stack) */}
           <div
             ref={bottomSlotRef}
-            className={`relative h-full min-h-0 ${isDraggingBottomCard ? 'z-40' : 'z-10'}`}
+            className="relative h-full min-h-0 z-10"
             style={{ transform: 'translateY(0.25cm)' }}
           >
             {/* 3-Card Stack Depth Behind Bottom Card (offset 1 renders the real next Card with ornaments, metadata, and visible/blurred segment!) */}
@@ -6035,13 +6085,12 @@ export default function App() {
                   const nextBottomBadge = computeBottomCardBadge(nextBottomCardItem, nextBottomIndex);
                   return (
                     <div
+                      ref={bottomPreviewRef}
                       key={`bottom-stack-preview-${nextBottomCardItem.id}`}
                       className="absolute inset-0 rounded-none pointer-events-none overflow-hidden"
                       style={{
                         boxShadow: 'var(--app-stack-shadow)',
-                        transform: isDraggingBottomCard
-                          ? 'translateY(3px) scale(0.985)'
-                          : 'translateY(7px) scale(0.965)',
+                        transform: 'translateY(7px) scale(0.965)',
                         opacity: 1,
                         zIndex: 4,
                         transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
@@ -6227,7 +6276,7 @@ export default function App() {
                       ) : (
                         <DraggableCard
                           onSwipe={handleAnimatedSwipe}
-                          onDragStateChange={setIsDraggingBottomCard}
+                          onDragStateChange={handleBottomDragStateChange}
                           showMasteryIndicators={autoSmartReview}
                         >
                           {cardNode}

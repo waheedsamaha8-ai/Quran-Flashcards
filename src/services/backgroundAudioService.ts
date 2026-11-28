@@ -250,11 +250,15 @@ export const setWakeLockActive = (active: boolean): void => {
 
 const getArtworkList = (): MediaImage[] => {
   if (typeof window === 'undefined') return [];
-  const origin = window.location.origin;
-  return [
-    { src: `${origin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png' },
-    { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
-  ];
+  try {
+    const baseHref = window.location.href;
+    return [
+      { src: new URL('./pwa-192x192.png', baseHref).href, sizes: '192x192', type: 'image/png' },
+      { src: new URL('./pwa-512x512.png', baseHref).href, sizes: '512x512', type: 'image/png' },
+    ];
+  } catch {
+    return [];
+  }
 };
 
 /**

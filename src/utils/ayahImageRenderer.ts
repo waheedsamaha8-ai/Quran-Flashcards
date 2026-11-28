@@ -331,6 +331,85 @@ const loadSvgImage = (dataUrl: string): Promise<HTMLImageElement> =>
     img.src = dataUrl;
   });
 
+let cachedBackdropPatternPromise: Promise<HTMLImageElement | null> | null = null;
+
+const loadBackdropPatternImage = (): Promise<HTMLImageElement | null> => {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (!cachedBackdropPatternPromise) {
+    cachedBackdropPatternPromise = new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.decoding = 'async';
+      img.onload = () => resolve(img);
+      img.onerror = () => {
+        cachedBackdropPatternPromise = null;
+        resolve(null);
+      };
+      try {
+        img.src = new URL('./assets/art-8-pattern.png', window.location.href).href;
+      } catch {
+        img.src = './assets/art-8-pattern.png';
+      }
+    });
+  }
+  return cachedBackdropPatternPromise;
+};
+
+/**
+ * Draws the app's signature lotus mandala background pattern (art-8-pattern.png)
+ * in `object-cover` framing with theme-harmonized metallic tinting (Safari/iOS-safe).
+ */
+const drawCoverPatternImage = (
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  options: {
+    tintColor?: string;
+    alpha: number;
+    composite?: GlobalCompositeOperation;
+    scaleBoost?: number;
+  }
+): void => {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+
+  const scale = Math.max(w / iw, h / ih) * (options.scaleBoost ?? 1);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  const dx = x + (w - dw) / 2;
+  const dy = y + (h - dh) / 2;
+
+  let source: CanvasImageSource = img;
+  if (options.tintColor) {
+    const tintCanvas = document.createElement('canvas');
+    tintCanvas.width = iw;
+    tintCanvas.height = ih;
+    const tctx = tintCanvas.getContext('2d');
+    if (tctx) {
+      tctx.drawImage(img, 0, 0, iw, ih);
+      tctx.globalCompositeOperation = 'source-in';
+      tctx.fillStyle = options.tintColor;
+      tctx.fillRect(0, 0, iw, ih);
+      source = tintCanvas;
+    }
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.globalAlpha = options.alpha;
+  if (options.composite) {
+    ctx.globalCompositeOperation = options.composite;
+  }
+  ctx.drawImage(source, dx, dy, dw, dh);
+  ctx.restore();
+};
+
 /**
  * Draws the subtle antique parchment warmth & inset edge sheen matching the app's cards.
  */
@@ -555,10 +634,10 @@ export async function renderAyahShareImage(
 
   // Ultra-high-resolution dimensions (2160px crisp retina export)
   const canvasWidth = options.ratio === 'story' ? 1620 : 2160;
-  const outerMarginX = options.ratio === 'story' ? 96 : 120;
-  const outerMarginY = options.ratio === 'story' ? 140 : 120;
+  const outerMarginX = options.ratio === 'story' ? 110 : 144;
+  const outerMarginY = options.ratio === 'story' ? 168 : 140;
   const cardWidth = canvasWidth - outerMarginX * 2;
-  const textMaxWidth = cardWidth - (options.ratio === 'story' ? 240 : 300);
+  const textMaxWidth = cardWidth - (options.ratio === 'story' ? 236 : 290);
 
   // Offscreen scratch canvas for accurate font measurement
   const measureCanvas = document.createElement('canvas');
@@ -685,14 +764,24 @@ export async function renderAyahShareImage(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-  // Subtle ambient geometric rosettes on outer backdrop
-  drawGeometricWatermark(
-    ctx,
-    canvasWidth * 0.5,
-    canvasHeight * 0.5,
-    Math.min(canvasWidth, canvasHeight) * 0.46,
-    palette.watermarkColor
-  );
+  // Signature app lotus mandala background image — unified balanced 0.19 opacity across all themes
+  const backdropPatternImg = await loadBackdropPatternImage();
+  if (backdropPatternImg) {
+    const outerPatternStyle =
+      options.theme === 'ivory'
+        ? { tintColor: undefined, alpha: 0.19, composite: 'multiply' as GlobalCompositeOperation }
+        : { tintColor: palette.frameGold, alpha: 0.19, composite: 'screen' as GlobalCompositeOperation };
+
+    drawCoverPatternImage(ctx, backdropPatternImg, 0, 0, canvasWidth, canvasHeight, outerPatternStyle);
+  } else {
+    drawGeometricWatermark(
+      ctx,
+      canvasWidth * 0.5,
+      canvasHeight * 0.5,
+      Math.min(canvasWidth, canvasHeight) * 0.46,
+      palette.watermarkColor
+    );
+  }
 
   // 2. Elevated Manuscript Card Plate with subtle antique parchment finish
   const cardX = outerMarginX;
@@ -712,6 +801,16 @@ export async function renderAyahShareImage(
   ctx.restore();
 
   drawCardParchmentSurface(ctx, cardX, cardY, cardWidth, cardHeight, palette);
+
+  // Subtle echo of the lotus mandala on the card plate (ultra-clean behind Ayah calligraphy)
+  if (backdropPatternImg) {
+    drawCoverPatternImage(ctx, backdropPatternImg, cardX, cardY, cardWidth, cardHeight, {
+      tintColor: palette.isDarkCard ? palette.frameGold : undefined,
+      alpha: 0.065,
+      composite: palette.isDarkCard ? 'screen' : 'multiply',
+      scaleBoost: 1.04,
+    });
+  }
 
   // 3. Distinctive Card-Matching Illuminated Ornament Frame (all 14 styles)
   await drawCardMatchingOrnamentFrame(

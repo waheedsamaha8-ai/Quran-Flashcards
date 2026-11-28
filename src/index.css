@@ -28,7 +28,7 @@
 :root {
   --app-bg: #1b2e24;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #274133 0%, #1b2e24 58%, #111e17 100%);
-  --app-pattern-opacity: 0.24;
+  --app-pattern-opacity: 0.19;
   --app-card: #f7efe0;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 236, 214, 0.14) 62%, rgba(168, 128, 66, 0.12) 100%),
@@ -74,7 +74,7 @@
 .theme-olive {
   --app-bg: #1b2e24;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #274133 0%, #1b2e24 58%, #111e17 100%);
-  --app-pattern-opacity: 0.24;
+  --app-pattern-opacity: 0.19;
   --app-card: #f7efe0;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 236, 214, 0.14) 62%, rgba(168, 128, 66, 0.12) 100%),
@@ -117,7 +117,7 @@
 .theme-ivory {
   --app-bg: #e2d7be;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #ede4cf 0%, #dfd3b8 60%, #cfc0a0 100%);
-  --app-pattern-opacity: 0.16;
+  --app-pattern-opacity: 0.19;
   --app-card: #faf3e4;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 254, 248, 0.72) 0%, rgba(248, 239, 218, 0.14) 62%, rgba(164, 122, 60, 0.12) 100%),
@@ -160,7 +160,7 @@
 .theme-turquoise {
   --app-bg: #08474c;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #0f646a 0%, #08474c 58%, #042c30 100%);
-  --app-pattern-opacity: 0.24;
+  --app-pattern-opacity: 0.19;
   --app-card: #f7f0e2;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 247, 0.68) 0%, rgba(246, 236, 215, 0.14) 62%, rgba(158, 120, 62, 0.12) 100%),
@@ -203,7 +203,7 @@
 .theme-lapis {
   --app-bg: #11254d;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #1c3a75 0%, #11254d 58%, #091530 100%);
-  --app-pattern-opacity: 0.24;
+  --app-pattern-opacity: 0.19;
   --app-card: #f8f1e4;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 248, 0.68) 0%, rgba(246, 237, 217, 0.14) 62%, rgba(162, 122, 64, 0.12) 100%),
@@ -246,7 +246,7 @@
 .theme-burgundy {
   --app-bg: #441525;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #612036 0%, #441525 58%, #280a15 100%);
-  --app-pattern-opacity: 0.24;
+  --app-pattern-opacity: 0.19;
   --app-card: #f7eee0;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(255, 253, 246, 0.68) 0%, rgba(246, 234, 212, 0.14) 62%, rgba(162, 116, 56, 0.125) 100%),
@@ -289,7 +289,7 @@
 .theme-midnight {
   --app-bg: #0b101d;
   --app-bg-gradient: radial-gradient(ellipse 85% 75% at 50% 45%, #162138 0%, #0c1220 58%, #060911 100%);
-  --app-pattern-opacity: 0.16;
+  --app-pattern-opacity: 0.19;
   --app-card: #161f33;
   --app-card-sheen:
     radial-gradient(ellipse 92% 84% at 50% 48%, rgba(246, 226, 182, 0.04) 0%, rgba(16, 24, 42, 0.08) 62%, rgba(4, 7, 15, 0.26) 100%),
@@ -333,6 +333,7 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--font-sans);
   background-color: var(--app-bg);
   color: var(--app-text);
