@@ -14,7 +14,11 @@ import {
 import { Ayah, Surah } from '../services/quranApi';
 import { AyahOrnamentStyle, ThemeId } from '../types/quran';
 import { AyahEndOrnament } from './ArabesqueOrnament';
-import { createBoostedAudioElement, ensureAudioBoosterActive } from '../services/audioBooster';
+import {
+  createBoostedAudioElement,
+  ensureAudioBoosterActive,
+  resolveAudioProfileForUrl,
+} from '../services/audioBooster';
 import { toArabicDigits } from '../utils/arabicNormalize';
 
 interface AyahLinkingModalProps {
@@ -106,7 +110,7 @@ const AyahLinkingModal: React.FC<AyahLinkingModalProps> = ({
       audioRef.current = createBoostedAudioElement();
     }
     const audio = audioRef.current;
-    ensureAudioBoosterActive(audio, 'standard');
+    ensureAudioBoosterActive(audio, resolveAudioProfileForUrl(currentPair.to.audioUrl));
     audio.src = currentPair.to.audioUrl;
     audio.playbackRate = playbackRate;
     audio.onended = () => setIsPlaying(false);

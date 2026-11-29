@@ -1,4 +1,10 @@
-import { SRSGroup, SRSItem, SurahProgressRecord, UserMemorizationProfile } from '../types/quran';
+import {
+  CustomSegmentAudioRange,
+  SRSGroup,
+  SRSItem,
+  SurahProgressRecord,
+  UserMemorizationProfile,
+} from '../types/quran';
 
 const PROFILE_STORAGE_KEY = 'quran_tahfeez_profile_v2';
 
@@ -37,6 +43,9 @@ export function createDefaultProfile(): UserMemorizationProfile {
     totalMasteredCards: 0,
     ayahNotes: {},
     cardMasteryScores: {},
+    customAyahSplits: {},
+    customAyahAudioSplits: {},
+    customAyahWordTimings: {},
   };
 }
 
@@ -69,6 +78,9 @@ export function loadMemorizationProfile(): UserMemorizationProfile {
       totalMasteredCards: parsed.totalMasteredCards || 0,
       ayahNotes: parsed.ayahNotes || {},
       cardMasteryScores: parsed.cardMasteryScores || {},
+      customAyahSplits: parsed.customAyahSplits || {},
+      customAyahAudioSplits: parsed.customAyahAudioSplits || {},
+      customAyahWordTimings: parsed.customAyahWordTimings || {},
     };
   } catch {
     return createDefaultProfile();
@@ -104,6 +116,179 @@ export function saveAyahNoteInProfile(
   return {
     ...profile,
     ayahNotes: nextNotes,
+  };
+}
+
+export function getCustomSplitKey(surahId: number, ayahNumber: number): string {
+  return `${surahId}_${ayahNumber}`;
+}
+
+export function saveCustomAyahSplitsInProfile(
+  profile: UserMemorizationProfile,
+  surahId: number,
+  ayahNumber: number,
+  splitAfterIndices: number[] | null
+): UserMemorizationProfile {
+  const key = getCustomSplitKey(surahId, ayahNumber);
+  const nextSplits = { ...(profile.customAyahSplits || {}) };
+  if (splitAfterIndices === null) {
+    delete nextSplits[key];
+  } else {
+    const cleaned = Array.from(
+      new Set(
+        splitAfterIndices
+          .map((n) => Math.floor(Number(n)))
+          .filter((n) => Number.isFinite(n) && n >= 0)
+      )
+    ).sort((a, b) => a - b);
+    nextSplits[key] = cleaned;
+  }
+  return {
+    ...profile,
+    customAyahSplits: nextSplits,
+  };
+}
+
+export function getCustomAudioSplitKey(
+  readerId: number,
+  surahId: number,
+  ayahNumber: number
+): string {
+  return `${readerId}_${surahId}_${ayahNumber}`;
+}
+
+export function saveCustomAyahAudioSplitsInProfile(
+  profile: UserMemorizationProfile,
+  readerId: number,
+  surahId: number,
+  ayahNumber: number,
+  ranges: CustomSegmentAudioRange[] | null
+): UserMemorizationProfile {
+  const key = getCustomAudioSplitKey(readerId, surahId, ayahNumber);
+  const nextAudioSplits = { ...(profile.customAyahAudioSplits || {}) };
+  if (ranges === null || ranges.length === 0) {
+    delete nextAudioSplits[key];
+  } else {
+    nextAudioSplits[key] = ranges.map((r) => {
+      const start = Number.isFinite(r.startTime) ? Math.max(0, Number(r.startTime)) : 0;
+      const end =
+        Number.isFinite(r.endTime) && r.endTime > start ? Number(r.endTime) : start + 0.25;
+      return {
+        startTime: Math.round(start * 1000) / 1000,
+        endTime: Math.round(end * 1000) / 1000,
+      };
+    });
+  }
+  return {
+    ...profile,
+    customAyahAudioSplits: nextAudioSplits,
+  };
+}
+
+export function getCustomWordTimingsKey(
+  readerId: number,
+  surahId: number,
+  ayahNumber: number
+): string {
+  return `${readerId}_${surahId}_${ayahNumber}`;
+}
+
+export function saveCustomAyahWordTimingsInProfile(
+  profile: UserMemorizationProfile,
+  readerId: number,
+  surahId: number,
+  ayahNumber: number,
+  timings: CustomSegmentAudioRange[] | null
+): UserMemorizationProfile {
+  const key = getCustomWordTimingsKey(readerId, surahId, ayahNumber);
+  const nextWordTimings = { ...(profile.customAyahWordTimings || {}) };
+  if (timings === null || timings.length === 0) {
+    delete nextWordTimings[key];
+  } else {
+    nextWordTimings[key] = timings.map((r) => {
+      const start = Number.isFinite(r.startTime) ? Math.max(0, Number(r.startTime)) : 0;
+      const end =
+        Number.isFinite(r.endTime) && r.endTime > start ? Number(r.endTime) : start + 0.15;
+      return {
+        startTime: Math.round(start * 1000) / 1000,
+        endTime: Math.round(end * 1000) / 1000,
+      };
+    });
+  }
+  return {
+    ...profile,
+    customAyahWordTimings: nextWordTimings,
+  };
+}
+
+export function getCustomWordModeSplitKey(
+  wordMushaf: string,
+  surahId: number,
+  ayahNumber: number
+): string {
+  return `wbw_${wordMushaf}_${surahId}_${ayahNumber}`;
+}
+
+export function saveCustomWordModeSplitsInProfile(
+  profile: UserMemorizationProfile,
+  wordMushaf: string,
+  surahId: number,
+  ayahNumber: number,
+  splitAfterIndices: number[] | null
+): UserMemorizationProfile {
+  const key = getCustomWordModeSplitKey(wordMushaf, surahId, ayahNumber);
+  const nextSplits = { ...(profile.customAyahSplits || {}) };
+  if (splitAfterIndices === null) {
+    delete nextSplits[key];
+  } else {
+    const cleaned = Array.from(
+      new Set(
+        splitAfterIndices
+          .map((n) => Math.floor(Number(n)))
+          .filter((n) => Number.isFinite(n) && n >= 0)
+      )
+    ).sort((a, b) => a - b);
+    nextSplits[key] = cleaned;
+  }
+  return {
+    ...profile,
+    customAyahSplits: nextSplits,
+  };
+}
+
+export function getCustomWordModeAudioSplitKey(
+  wordMushaf: string,
+  surahId: number,
+  ayahNumber: number
+): string {
+  return `wbw_${wordMushaf}_${surahId}_${ayahNumber}`;
+}
+
+export function saveCustomWordModeAudioSplitsInProfile(
+  profile: UserMemorizationProfile,
+  wordMushaf: string,
+  surahId: number,
+  ayahNumber: number,
+  ranges: CustomSegmentAudioRange[] | null
+): UserMemorizationProfile {
+  const key = getCustomWordModeAudioSplitKey(wordMushaf, surahId, ayahNumber);
+  const nextAudioSplits = { ...(profile.customAyahAudioSplits || {}) };
+  if (ranges === null || ranges.length === 0) {
+    delete nextAudioSplits[key];
+  } else {
+    nextAudioSplits[key] = ranges.map((r) => {
+      const start = Number.isFinite(r.startTime) ? Math.max(0, Number(r.startTime)) : 0;
+      const end =
+        Number.isFinite(r.endTime) && r.endTime > start ? Number(r.endTime) : start + 0.25;
+      return {
+        startTime: Math.round(start * 1000) / 1000,
+        endTime: Math.round(end * 1000) / 1000,
+      };
+    });
+  }
+  return {
+    ...profile,
+    customAyahAudioSplits: nextAudioSplits,
   };
 }
 

@@ -180,6 +180,10 @@ export function mergeProfilesSmart(
     surahProgress: limitRecord(mergedSurahProgress, 114),
     totalMasteredCards: Math.max(local.totalMasteredCards || 0, remote.totalMasteredCards || 0),
     ayahNotes: sanitizeNotes(mergedNotes),
+    cardMasteryScores: local.cardMasteryScores || {},
+    customAyahSplits: local.customAyahSplits || {},
+    customAyahAudioSplits: local.customAyahAudioSplits || {},
+    customAyahWordTimings: local.customAyahWordTimings || {},
   };
 }
 

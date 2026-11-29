@@ -1,4 +1,4 @@
-import { Ayah } from './quranApi';
+import { Ayah, Word, isNativeQuranComReciter, isQdcSyncedReciter } from './quranApi';
 
 export interface AcousticPauseBoundary {
   afterWordIndex: number; // 0-based index into ayah.words (word tokens)
@@ -7,11 +7,19 @@ export interface AcousticPauseBoundary {
   durationMs: number;
 }
 
+export interface SpeechSpanBounds {
+  speechStart: number;
+  speechEnd: number;
+  duration: number;
+}
+
 const CACHE_STORAGE_KEY = 'quran_acoustic_pauses_v4';
+const BOUNDS_STORAGE_KEY = 'quran_speech_bounds_v1';
 const LEGACY_CACHE_STORAGE_KEYS = ['quran_acoustic_pauses_v3'];
 const MAX_CACHED_VERSES = 800;
 
 const memoryCache = new Map<string, AcousticPauseBoundary[]>();
+const speechBoundsCache = new Map<string, SpeechSpanBounds>();
 const inflightRequests = new Map<string, Promise<AcousticPauseBoundary[] | null>>();
 
 let storageCacheLoaded = false;
@@ -24,11 +32,26 @@ function ensureStorageLoaded() {
       localStorage.removeItem(legacyKey);
     }
     const raw = localStorage.getItem(CACHE_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, AcousticPauseBoundary[]>;
-    for (const [k, v] of Object.entries(parsed)) {
-      if (Array.isArray(v)) {
-        memoryCache.set(k, v);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, AcousticPauseBoundary[]>;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (Array.isArray(v)) {
+          memoryCache.set(k, v);
+        }
+      }
+    }
+    const rawBounds = localStorage.getItem(BOUNDS_STORAGE_KEY);
+    if (rawBounds) {
+      const parsedBounds = JSON.parse(rawBounds) as Record<string, SpeechSpanBounds>;
+      for (const [k, v] of Object.entries(parsedBounds)) {
+        if (
+          v &&
+          typeof v.speechStart === 'number' &&
+          typeof v.speechEnd === 'number' &&
+          typeof v.duration === 'number'
+        ) {
+          speechBoundsCache.set(k, v);
+        }
       }
     }
   } catch {
@@ -45,6 +68,13 @@ function persistStorageCache() {
       obj[k] = v;
     }
     localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(obj));
+
+    const bEntries = Array.from(speechBoundsCache.entries()).slice(-MAX_CACHED_VERSES);
+    const bObj: Record<string, SpeechSpanBounds> = {};
+    for (const [k, v] of bEntries) {
+      bObj[k] = v;
+    }
+    localStorage.setItem(BOUNDS_STORAGE_KEY, JSON.stringify(bObj));
   } catch {
     // Ignore quota errors
   }
@@ -62,6 +92,65 @@ export function getCachedAcousticPauses(
   return memoryCache.get(getAcousticCacheKey(readerId, audioUrl));
 }
 
+export function getCachedSpeechBounds(
+  readerId: number,
+  audioUrl: string
+): SpeechSpanBounds | undefined {
+  ensureStorageLoaded();
+  return speechBoundsCache.get(getAcousticCacheKey(readerId, audioUrl));
+}
+
+/**
+ * Determines whether a verse's word timings should be proportionally scaled to the decoded MP3's
+ * actual speech span (always true for non-Quran.com EveryAyah reciters, or if QDC duration drifts > 14%).
+ */
+export function shouldRescaleWordTimings(
+  readerId: number,
+  words: Word[],
+  bounds: SpeechSpanBounds | undefined
+): boolean {
+  if (!bounds || bounds.speechEnd <= bounds.speechStart + 0.15) return false;
+  if (!isNativeQuranComReciter(readerId)) {
+    const wordTokens = words.filter((w) => w.charType === 'word' && w.startTime !== undefined && w.endTime !== undefined);
+    if (wordTokens.length === 0) return false;
+    const refSpan = (wordTokens[wordTokens.length - 1].endTime ?? 0) - (wordTokens[0].startTime ?? 0);
+    const actualSpan = bounds.speechEnd - bounds.speechStart;
+    if (refSpan <= 0.1) return false;
+    // Always calibrate EveryAyah-only reciters, and calibrate QDC reciters (97, 161) only if drift > 12%
+    if (!isQdcSyncedReciter(readerId)) return true;
+    return Math.abs(refSpan - actualSpan) / Math.max(actualSpan, 0.5) > 0.12;
+  }
+  return false;
+}
+
+/**
+ * Proportionally maps phonetic word timing seeds onto the exact decoded MP3 speech span [speechStart .. speechEnd]
+ * so karaoke highlighting, auto-scroll, and acoustic pause alignment match every reciter's true vocal pace.
+ */
+export function rescaleWordsToSpeechSpan(
+  words: Word[],
+  speechStart: number,
+  speechEnd: number
+): Word[] {
+  const timed = words.filter((w) => w.charType === 'word' && w.startTime !== undefined && w.endTime !== undefined);
+  if (timed.length === 0) return words;
+  const refStart = timed[0].startTime ?? 0;
+  const refEnd = timed[timed.length - 1].endTime ?? refStart + 1;
+  const refSpan = Math.max(0.1, refEnd - refStart);
+  const actualSpan = Math.max(0.15, speechEnd - speechStart);
+
+  return words.map((w) => {
+    if (w.charType !== 'word' || w.startTime === undefined || w.endTime === undefined) return w;
+    const rel0 = Math.max(0, Math.min(1, (w.startTime - refStart) / refSpan));
+    const rel1 = Math.max(rel0 + 0.005, Math.min(1, (w.endTime - refStart) / refSpan));
+    return {
+      ...w,
+      startTime: speechStart + rel0 * actualSpan,
+      endTime: speechStart + rel1 * actualSpan,
+    };
+  });
+}
+
 /**
  * Decodes an MP3 audio buffer via OfflineAudioContext (works without user gesture)
  * and extracts genuine reciter vocal silence intervals inside the verse.
@@ -69,7 +158,10 @@ export function getCachedAcousticPauses(
 async function detectSilenceIntervalsFromUrl(
   audioUrl: string,
   minPauseSec: number
-): Promise<Array<{ start: number; end: number }> | null> {
+): Promise<{
+  intervals: Array<{ start: number; end: number }>;
+  bounds: SpeechSpanBounds;
+} | null> {
   if (typeof window === 'undefined') return null;
 
   const OfflineCtx =
@@ -90,12 +182,15 @@ async function detectSilenceIntervalsFromUrl(
     const sampleRate = audioBuffer.sampleRate;
     const channelData = audioBuffer.getChannelData(0);
     const totalSamples = channelData.length;
+    const duration = audioBuffer.duration;
 
     // 15ms RMS window for sharp vocal onset/offset resolution
     const frameSec = 0.015;
     const frameSize = Math.max(1, Math.floor(sampleRate * frameSec));
     const numFrames = Math.floor(totalSamples / frameSize);
-    if (numFrames < 20) return [];
+    if (numFrames < 20) {
+      return { intervals: [], bounds: { speechStart: 0, speechEnd: duration, duration } };
+    }
 
     const rmsValues = new Float32Array(numFrames);
     const allRmsSorted: number[] = new Array(numFrames);
@@ -116,7 +211,9 @@ async function detectSilenceIntervalsFromUrl(
       }
     }
 
-    if (activeRmsSample.length < 10) return [];
+    if (activeRmsSample.length < 10) {
+      return { intervals: [], bounds: { speechStart: 0, speechEnd: duration, duration } };
+    }
 
     // Adaptive boundary threshold + true noise-floor verification:
     // Ensures sustained voiceless Arabic fricatives (سْ / صْ / شْ / حْ / فْ e.g. "بِئْسَمَا")
@@ -185,7 +282,22 @@ async function detectSilenceIntervalsFromUrl(
       }
     }
 
-    return intervals;
+    // Extract actual speech onset & offset frames for accurate external-reciter word calibration
+    let firstSpeechFrame = 0;
+    while (firstSpeechFrame < numFrames && isSilent[firstSpeechFrame] === 1) {
+      firstSpeechFrame++;
+    }
+    let lastSpeechFrame = numFrames - 1;
+    while (lastSpeechFrame > firstSpeechFrame && isSilent[lastSpeechFrame] === 1) {
+      lastSpeechFrame--;
+    }
+    const speechStart = Math.max(0, firstSpeechFrame * frameSec);
+    const speechEnd = Math.min(duration, Math.max(speechStart + 0.2, (lastSpeechFrame + 1) * frameSec));
+
+    return {
+      intervals,
+      bounds: { speechStart, speechEnd, duration },
+    };
   } catch {
     return null;
   }
@@ -224,18 +336,25 @@ export async function analyzeAyahAcousticPauses(
     const minRegularPauseSec = isMuallim ? 0.85 : 0.46;
     const minWaqfPauseSec = isMuallim ? 0.85 : 0.28;
 
-    const rawIntervals = await detectSilenceIntervalsFromUrl(ayah.audioUrl, minCandidatePauseSec);
-    if (!rawIntervals) return null;
+    const detected = await detectSilenceIntervalsFromUrl(ayah.audioUrl, minCandidatePauseSec);
+    if (!detected) return null;
+    const { intervals: rawIntervals, bounds } = detected;
+    speechBoundsCache.set(cacheKey, bounds);
 
-    const words = ayah.words.filter((w) => w.charType === 'word');
-    if (words.length <= 1) {
+    const rawWords = ayah.words.filter((w) => w.charType === 'word');
+    if (rawWords.length <= 1) {
       memoryCache.set(cacheKey, []);
       persistStorageCache();
       return [];
     }
 
-    const firstStart = words[0].startTime ?? 0;
-    const lastEnd = words[words.length - 1].endTime ?? 9999;
+    // Calibrate phonetic word timelines to the decoded MP3's exact speech span for non-Quran.com reciters
+    const words = shouldRescaleWordTimings(readerId, rawWords, bounds)
+      ? rescaleWordsToSpeechSpan(rawWords, bounds.speechStart, bounds.speechEnd)
+      : rawWords;
+
+    const firstStart = words[0].startTime ?? bounds.speechStart;
+    const lastEnd = words[words.length - 1].endTime ?? bounds.speechEnd;
 
     // Keep only silences strictly inside the recited verse body
     const internalSilences = rawIntervals.filter(

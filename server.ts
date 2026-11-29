@@ -184,6 +184,93 @@ async function startServer() {
     }
   });
 
+  // API: Same-origin cached HTTP-Range proxy for Sheikh Ibrahim Mir Mohammadi verse MP3s
+  // Eliminates archive.org redirect stalls & enables instant zero-hang seeking on first play
+  const MIR_ARCHIVE_BASE =
+    'https://archive.org/download/eeee20261024_0531eeeee/%D9%85%D8%B5%D8%AD%D9%81%20%D8%A5%D8%A8%D8%B1%D8%A7%D9%87%D9%8A%D9%85%20%D9%85%D9%8A%D8%B1%20%D9%85%D8%AD%D9%85%D8%AF%D9%8A%20%D9%85%D9%82%D8%B3%D9%85%20%D8%A2%D9%8A%D8%A7%D8%AA%20%D9%83%D8%A7%D9%85%D9%84.zip/';
+  const VALID_MIR_FILE_RE = /^\d{6}\.mp3$/;
+  const MIR_CACHE_MAX_ENTRIES = 64;
+  const mirAudioCache = new Map<string, Buffer>();
+  const mirAudioInflight = new Map<string, Promise<Buffer | null>>();
+
+  const fetchMirAudioBuffer = async (filename: string): Promise<Buffer | null> => {
+    const cached = mirAudioCache.get(filename);
+    if (cached) {
+      mirAudioCache.delete(filename);
+      mirAudioCache.set(filename, cached);
+      return cached;
+    }
+
+    const inflight = mirAudioInflight.get(filename);
+    if (inflight) return inflight;
+
+    const task = (async (): Promise<Buffer | null> => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      try {
+        const upstream = await fetch(`${MIR_ARCHIVE_BASE}${filename}`, {
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        if (!upstream.ok) return null;
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.byteLength < 1024) return null;
+        mirAudioCache.set(filename, buf);
+        if (mirAudioCache.size > MIR_CACHE_MAX_ENTRIES) {
+          const oldestKey = mirAudioCache.keys().next().value;
+          if (oldestKey) mirAudioCache.delete(oldestKey);
+        }
+        return buf;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timeout);
+        mirAudioInflight.delete(filename);
+      }
+    })();
+
+    mirAudioInflight.set(filename, task);
+    return task;
+  };
+
+  app.get('/api/mir/audio/:filename', async (req, res) => {
+    const filename = req.params.filename;
+    if (!VALID_MIR_FILE_RE.test(filename)) {
+      res.status(400).send('Invalid audio filename');
+      return;
+    }
+
+    const buffer = await fetchMirAudioBuffer(filename);
+    if (!buffer) {
+      res.status(502).send('Mir audio unavailable');
+      return;
+    }
+
+    const totalLen = buffer.byteLength;
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+      const start = startStr ? Math.min(totalLen - 1, Math.max(0, parseInt(startStr, 10))) : 0;
+      const end = endStr
+        ? Math.min(totalLen - 1, Math.max(start, parseInt(endStr, 10)))
+        : totalLen - 1;
+      const chunk = buffer.subarray(start, end + 1);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
+      res.setHeader('Content-Length', String(chunk.byteLength));
+      res.send(chunk);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(totalLen));
+    res.send(buffer);
+  });
+
   // API: Combine high-resolution Ayah/segment PNG + exact reciter audio into a shareable HD MP4 video
   app.post('/api/share/video', express.json({ limit: '14mb' }), async (req, res) => {
     const body = req.body as {

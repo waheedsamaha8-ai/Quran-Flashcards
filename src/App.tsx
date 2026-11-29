@@ -31,6 +31,8 @@ import {
   Layers,
   Plus,
   Share2,
+  Scissors,
+  Highlighter,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import Card from './components/Card';
@@ -44,6 +46,11 @@ import MasteryHeatmapModal from './components/MasteryHeatmapModal';
 import MutashabihatModal from './components/MutashabihatModal';
 import AyahLinkingModal from './components/AyahLinkingModal';
 import AyahShareImageModal from './components/AyahShareImageModal';
+import {
+  SegmentSplitterModal,
+  SegmentSplitSavePayload,
+  SegmentEditorTab,
+} from './components/SegmentSplitterModal';
 import { AyahEndOrnament } from './components/ArabesqueOrnament';
 import {
   Surah,
@@ -79,6 +86,9 @@ import {
   analyzeAyahAcousticPauses,
   getAcousticCacheKey,
   getCachedAcousticPauses,
+  getCachedSpeechBounds,
+  rescaleWordsToSpeechSpan,
+  shouldRescaleWordTimings,
 } from './services/audioSilenceAnalyzer';
 import {
   MirNeighborContext,
@@ -87,6 +97,7 @@ import {
   getCachedMirBlobUrl,
   getCachedMirChunks,
   getCachedMirVerseBundle,
+  getMirMohammadiVerseUrl,
   getMirVerseKey,
   loadMirMohammadiVerse,
   setProtectedMirBlobUrl,
@@ -100,8 +111,10 @@ import {
   loadElGamalSurahConfig,
 } from './services/hishamAlGamalWbw';
 import {
+  AudioMasteringProfile,
   createBoostedAudioElement,
   ensureAudioBoosterActive,
+  resolveAudioProfileForUrl,
   cancelPendingFadePause,
   muteAudioEnvelopeForSeek,
   rampAudioEnvelopeIn,
@@ -127,6 +140,16 @@ import {
   getGroupMasteryStageInfo,
   getAyahNoteKey,
   saveAyahNoteInProfile,
+  getCustomSplitKey,
+  saveCustomAyahSplitsInProfile,
+  getCustomAudioSplitKey,
+  saveCustomAyahAudioSplitsInProfile,
+  getCustomWordTimingsKey,
+  saveCustomAyahWordTimingsInProfile,
+  getCustomWordModeSplitKey,
+  saveCustomWordModeSplitsInProfile,
+  getCustomWordModeAudioSplitKey,
+  saveCustomWordModeAudioSplitsInProfile,
   updateDailyGoalInProfile,
   CARD_MASTERY_MAX_SQUARES,
   getCardMasteryScore,
@@ -229,6 +252,7 @@ interface FlattenedCardItem {
   fallbackAudioUrl?: string;
   fallbackStartTime?: number;
   fallbackEndTime?: number;
+  wordAudioSequence?: string[];
   wordIndexInAyah?: number;
   mirStartTime?: number;
   mirEndTime?: number;
@@ -524,9 +548,15 @@ export default function App() {
   const cloudSyncTimerRef = useRef<number | null>(null);
   const hasHydratedCloudRef = useRef(false);
   const [surahSearch, setSurahSearch] = useState('');
+  const [readerSearch, setReaderSearch] = useState('');
   const [isDownloadingAudio, setIsDownloadingAudio] = useState(false);
   const [selectedAyahDetails, setSelectedAyahDetails] = useState<Ayah | null>(null);
   const [isAyahShareModalOpen, setIsAyahShareModalOpen] = useState(false);
+  const [editingSplitsAyahNumber, setEditingSplitsAyahNumber] = useState<number | null>(null);
+  const [editingSplitsInitialTab, setEditingSplitsInitialTab] = useState<SegmentEditorTab>('text');
+  const [editingSplitsMode, setEditingSplitsMode] = useState<CoreMode>('segment');
+  const pendingSegmentSplitAyahRef = useRef<number | null>(null);
+  const pendingManualPlayAfterPrepareRef = useRef<boolean>(false);
   const [ayahWordMeanings, setAyahWordMeanings] = useState<GharibWordEntry[]>([]);
   const [ayahWordMeaningsSource, setAyahWordMeaningsSource] = useState<string>('');
   const [isLoadingWordMeanings, setIsLoadingWordMeanings] = useState(false);
@@ -659,6 +689,8 @@ export default function App() {
     fallback?: { url: string; startTime: number; endTime: number };
     usedFallback?: boolean;
     recoveryAttempts?: number;
+    sequenceUrls?: string[];
+    sequenceIndex?: number;
   } | null>(null);
 
   // Spaced-repetition memorization profile (strictly separated per mode: 'word' vs 'segment')
@@ -982,6 +1014,120 @@ export default function App() {
     [showToast]
   );
 
+  const handleSaveCustomAyahSplits = useCallback(
+    (
+      surahId: number,
+      ayahNumber: number,
+      payload: SegmentSplitSavePayload,
+      targetMode: CoreMode = 'segment'
+    ) => {
+      if (
+        (modeRef.current === 'segment' || modeRef.current === 'word') &&
+        currentSurahRef.current?.number === surahId
+      ) {
+        pendingSegmentSplitAyahRef.current = ayahNumber;
+      }
+
+      if (targetMode === 'word') {
+        const activeWbwMushaf = wordMushafRef.current;
+        const effectiveWordMushaf: WordMushafId =
+          activeWbwMushaf === 'hisham_al_gamal' &&
+          !isHishamAlGamalAvailableForAyah(surahId, ayahNumber)
+            ? 'mir_mohammadi'
+            : activeWbwMushaf;
+
+        setProfile((prev) => {
+          let next = saveCustomWordModeSplitsInProfile(
+            prev,
+            effectiveWordMushaf,
+            surahId,
+            ayahNumber,
+            payload.textSplits
+          );
+          if (effectiveWordMushaf === 'mir_mohammadi') {
+            next = saveCustomWordModeAudioSplitsInProfile(
+              next,
+              effectiveWordMushaf,
+              surahId,
+              ayahNumber,
+              payload.audioRanges
+            );
+          }
+          saveMemorizationProfile(next);
+          return next;
+        });
+
+        const hasText = payload.textSplits !== null;
+        const hasAudio = effectiveWordMushaf === 'mir_mohammadi' && payload.audioRanges !== null;
+        if (!hasText && !hasAudio) {
+          showToast('تمت استعادة تقطيع وضع كلمة بكلمة التلقائي', 'info');
+        } else if (hasText && hasAudio) {
+          const count = payload.textSplits!.length + 1;
+          const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+          showToast(`تم حفظ تقطيع الكلمات والصوت (${unit})`, 'success');
+        } else if (hasAudio) {
+          showToast('تم حفظ ضبط الصوت لوضع كلمة بكلمة', 'success');
+        } else if (hasText) {
+          const count = payload.textSplits!.length + 1;
+          const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+          showToast(`تم حفظ تقطيع وضع كلمة بكلمة (${unit})`, 'success');
+        }
+        return;
+      }
+
+      const activeReaderId = readerIdRef.current;
+      setProfile((prev) => {
+        let next = saveCustomAyahSplitsInProfile(prev, surahId, ayahNumber, payload.textSplits);
+        next = saveCustomAyahAudioSplitsInProfile(
+          next,
+          activeReaderId,
+          surahId,
+          ayahNumber,
+          payload.audioRanges
+        );
+        next = saveCustomAyahWordTimingsInProfile(
+          next,
+          activeReaderId,
+          surahId,
+          ayahNumber,
+          payload.wordTimings
+        );
+        saveMemorizationProfile(next);
+        return next;
+      });
+      const hasText = payload.textSplits !== null;
+      const hasAudio = payload.audioRanges !== null;
+      const hasWords = payload.wordTimings !== null;
+
+      if (!hasText && !hasAudio && !hasWords) {
+        showToast('تمت استعادة التقسيم وضبط العلامة التلقائي للقارئ', 'info');
+      } else if (hasWords && !hasText && !hasAudio) {
+        showToast('تم حفظ ضبط حركة العلامة على الكلمات', 'success');
+      } else if (hasText && hasAudio && hasWords) {
+        const count = payload.textSplits!.length + 1;
+        const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+        showToast(`تم حفظ التقسيم وضبط حركة العلامة للآية (${unit})`, 'success');
+      } else if (hasText && hasAudio) {
+        const count = payload.textSplits!.length + 1;
+        const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+        showToast(`تم حفظ التقسيم النصي والصوتي للآية (${unit})`, 'success');
+      } else if (hasAudio && hasWords) {
+        showToast('تم حفظ التقسيم الصوتي وضبط حركة العلامة للآية', 'success');
+      } else if (hasText && hasWords) {
+        const count = payload.textSplits!.length + 1;
+        const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+        showToast(`تم حفظ التقسيم النصي وضبط حركة العلامة (${unit})`, 'success');
+      } else if (hasAudio) {
+        showToast('تم حفظ ضبط التقسيم الصوتي للآية', 'success');
+      } else if (hasText) {
+        const count = payload.textSplits!.length + 1;
+        const unit = count === 1 ? 'كارت واحد' : count === 2 ? 'كارتين' : `${toArabicDigits(count)} كروت`;
+        showToast(`تم حفظ التقسيم النصي للآية (${unit})`, 'success');
+      }
+    },
+    [showToast]
+  );
+
   const handleChangeDailyGoal = useCallback(
     (goal: number) => {
       setProfile((prev) => {
@@ -1145,26 +1291,75 @@ export default function App() {
     };
   }, [mode, wordMushaf, currentSurah, showToast]);
 
-  // Build segments STRICTLY from each reciter's real vocal pauses (acoustic MP3 waveform silences + alignment)
+  // Build segments STRICTLY from each reciter's real vocal pauses — or user's independent text, audio & word-highlight overrides
   const ayahsWithSegments = useMemo(() => {
     if (!currentSurah) return [];
+    const customSplitsMap = profile.customAyahSplits || {};
+    const customAudioMap = profile.customAyahAudioSplits || {};
+    const customWordTimingsMap = profile.customAyahWordTimings || {};
     return currentSurah.ayahs.map((ayah) => {
       const cacheKey = ayah.audioUrl ? getAcousticCacheKey(readerId, ayah.audioUrl) : '';
       const acousticPauses = cacheKey
         ? (acousticPausesMap[cacheKey] ?? getCachedAcousticPauses(readerId, ayah.audioUrl))
         : undefined;
+      const speechBounds = cacheKey ? getCachedSpeechBounds(readerId, ayah.audioUrl) : undefined;
+      const calibratedWords =
+        speechBounds && shouldRescaleWordTimings(readerId, ayah.words, speechBounds)
+          ? rescaleWordsToSpeechSpan(ayah.words, speechBounds.speechStart, speechBounds.speechEnd)
+          : ayah.words;
+      const customWordTimings =
+        customWordTimingsMap[getCustomWordTimingsKey(readerId, currentSurah.number, ayah.number)];
+      let effectiveWords = calibratedWords;
+      if (customWordTimings && customWordTimings.length > 0) {
+        let wordTokenIdx = 0;
+        effectiveWords = calibratedWords.map((w) => {
+          if (w.charType !== 'word') return w;
+          const customRange = customWordTimings[wordTokenIdx++];
+          if (
+            customRange &&
+            Number.isFinite(customRange.startTime) &&
+            Number.isFinite(customRange.endTime) &&
+            customRange.endTime > customRange.startTime + 0.04
+          ) {
+            return {
+              ...w,
+              startTime: customRange.startTime,
+              endTime: customRange.endTime,
+            };
+          }
+          return w;
+        });
+      }
+      const calibratedAyah = effectiveWords === ayah.words ? ayah : { ...ayah, words: effectiveWords };
+      const customSplits = customSplitsMap[getCustomSplitKey(currentSurah.number, ayah.number)];
+      const customAudioRanges =
+        customAudioMap[getCustomAudioSplitKey(readerId, currentSurah.number, ayah.number)];
       const needsAcoustic =
         Boolean(ayah.audioUrl) &&
         ayah.words.length > 2 &&
         acousticPauses === undefined &&
         !acousticFailedKeys[cacheKey];
       return {
-        ...ayah,
+        ...calibratedAyah,
         isSegmentPending: needsAcoustic,
-        segments: buildAyahSegments(ayah, acousticPauses, readerId),
+        segments: buildAyahSegments(
+          calibratedAyah,
+          acousticPauses,
+          readerId,
+          customSplits,
+          customAudioRanges
+        ),
       };
     });
-  }, [currentSurah, readerId, acousticPausesMap, acousticFailedKeys]);
+  }, [
+    currentSurah,
+    readerId,
+    acousticPausesMap,
+    acousticFailedKeys,
+    profile.customAyahSplits,
+    profile.customAyahAudioSplits,
+    profile.customAyahWordTimings,
+  ]);
 
   // Build flattened cards list for ALL modes so switching modes is instantaneous
   const cardsByMode = useMemo((): Record<CoreMode, FlattenedCardItem[]> => {
@@ -1230,31 +1425,94 @@ export default function App() {
         }
       }
 
-      // 1. Sheikh Hisham Al-Gamal: exact 1-word / multi-word cards matching his authentic recordings
-      const rawElGamalAyahChunks =
+      // Resolve effective Word-by-Word reciter & any manual Word-Mode custom splits/audio overrides
+      const isElGamalAyah =
         wordMushaf === 'hisham_al_gamal' &&
-        isHishamAlGamalAvailableForAyah(currentSurah.number, ayah.number)
-          ? elGamalSurahChunks?.[ayah.number]
-          : undefined;
+        isHishamAlGamalAvailableForAyah(currentSurah.number, ayah.number);
+      const useMirForAyah =
+        wordMushaf === 'mir_mohammadi' ||
+        (wordMushaf === 'hisham_al_gamal' && !isElGamalAyah);
+      const effectiveWordMushaf: WordMushafId = isElGamalAyah
+        ? 'hisham_al_gamal'
+        : useMirForAyah
+          ? 'mir_mohammadi'
+          : 'qurancdn_wbw';
+
+      const customWbwSplits =
+        profile.customAyahSplits?.[
+          getCustomWordModeSplitKey(effectiveWordMushaf, currentSurah.number, ayah.number)
+        ];
+      const customWbwAudioRanges =
+        profile.customAyahAudioSplits?.[
+          getCustomWordModeAudioSplitKey(effectiveWordMushaf, currentSurah.number, ayah.number)
+        ];
+
+      // Helper to partition 0..wordCount-1 using manual splitAfterIndices
+      const buildManualWordRanges = (
+        splits: number[],
+        wordCount: number
+      ): Array<{ startWordIndex: number; endWordIndex: number }> => {
+        const validCuts = Array.from(
+          new Set(
+            splits
+              .map((n) => Math.floor(n))
+              .filter((n) => Number.isFinite(n) && n >= 0 && n < wordCount - 1)
+          )
+        ).sort((a, b) => a - b);
+        const ranges: Array<{ startWordIndex: number; endWordIndex: number }> = [];
+        let cursor = 0;
+        for (const cut of validCuts) {
+          if (cut >= cursor) {
+            ranges.push({ startWordIndex: cursor, endWordIndex: cut });
+            cursor = cut + 1;
+          }
+        }
+        if (cursor < wordCount) {
+          ranges.push({ startWordIndex: cursor, endWordIndex: wordCount - 1 });
+        }
+        return ranges;
+      };
+
+      // 1. Sheikh Hisham Al-Gamal: exact 1-word / multi-word cards (or user's manual word splits)
+      const rawElGamalAyahChunks = isElGamalAyah ? elGamalSurahChunks?.[ayah.number] : undefined;
       const elGamalChunks =
         rawElGamalAyahChunks && ayah.words.length > 0
           ? fitElGamalChunksToWordCount(rawElGamalAyahChunks, ayah.words.length)
           : undefined;
 
-      // 2. Sheikh Ibrahim Mir Mohammadi (or fallback when Hisham Al-Gamal hasn't recorded this Ayah):
-      //    build cards strictly matching his long vocal pauses (1, 2, 3+ words as recited)
-      const useMirForAyah =
-        wordMushaf === 'mir_mohammadi' ||
-        (wordMushaf === 'hisham_al_gamal' &&
-          !isHishamAlGamalAvailableForAyah(currentSurah.number, ayah.number));
+      // 2. Sheikh Ibrahim Mir Mohammadi (or fallback when Hisham Al-Gamal hasn't recorded this Ayah)
       const mirChunks = useMirForAyah
         ? mirChunksMap[getMirVerseKey(currentSurah.number, ayah.number)]
         : undefined;
 
       if (elGamalChunks && elGamalChunks.length > 0 && ayah.words.length > 0) {
-        const totalWordChunksInAyah = elGamalChunks.length;
-        for (let cIdx = 0; cIdx < elGamalChunks.length; cIdx++) {
-          const chunk = elGamalChunks[cIdx];
+        const effectiveElGamalGroups: Array<{
+          startWordIndex: number;
+          endWordIndex: number;
+          audioUrls: string[];
+        }> =
+          customWbwSplits !== undefined
+            ? buildManualWordRanges(customWbwSplits, ayah.words.length).map((r) => {
+                const urls: string[] = [];
+                for (let w = r.startWordIndex; w <= r.endWordIndex; w++) {
+                  const match = elGamalChunks.find(
+                    (c) => w >= c.startWordIndex && w <= c.endWordIndex
+                  );
+                  if (match?.audioUrl && urls[urls.length - 1] !== match.audioUrl) {
+                    urls.push(match.audioUrl);
+                  }
+                }
+                return { ...r, audioUrls: urls };
+              })
+            : elGamalChunks.map((c) => ({
+                startWordIndex: c.startWordIndex,
+                endWordIndex: c.endWordIndex,
+                audioUrls: [c.audioUrl],
+              }));
+
+        const totalWordChunksInAyah = effectiveElGamalGroups.length;
+        for (let cIdx = 0; cIdx < effectiveElGamalGroups.length; cIdx++) {
+          const chunk = effectiveElGamalGroups[cIdx];
           const chunkWords = ayah.words.slice(chunk.startWordIndex, chunk.endWordIndex + 1);
           if (chunkWords.length === 0) continue;
 
@@ -1263,7 +1521,7 @@ export default function App() {
           const segMeta = wordToSeg[chunk.startWordIndex] || wordToSeg[0];
           const seg = segMeta?.seg || segs[0];
           const endsVocalSegment =
-            cIdx === elGamalChunks.length - 1 ||
+            cIdx === effectiveElGamalGroups.length - 1 ||
             Boolean(wordToSeg[chunk.endWordIndex]?.isLastWordInSeg);
           const wordPosLabel =
             totalWordChunksInAyah > 1
@@ -1289,7 +1547,8 @@ export default function App() {
             id: `elgamal-${ayah.id}-${cIdx}-${chunk.startWordIndex}-${chunk.endWordIndex}`,
             text: chunkText,
             textTajweed: chunkTajweed,
-            audioUrl: chunk.audioUrl,
+            audioUrl: chunk.audioUrls[0],
+            wordAudioSequence: chunk.audioUrls.length > 1 ? chunk.audioUrls : undefined,
             startTime: 0,
             endTime: 9999,
             fallbackAudioUrl: fallbackUrl,
@@ -1300,7 +1559,7 @@ export default function App() {
             pageNumber: firstWord.pageNumber || ayah.pageNumber,
             surahName: currentSurah.name,
             isLastOfSegment: endsVocalSegment,
-            isLastOfAyah: cIdx === elGamalChunks.length - 1,
+            isLastOfAyah: cIdx === effectiveElGamalGroups.length - 1,
             segmentText: seg?.text,
             segmentTextTajweed: seg?.textTajweed,
             segmentAudioUrl: seg?.audioUrl,
@@ -1310,10 +1569,89 @@ export default function App() {
             segmentPositionLabel: wordPosLabel,
           });
         }
-      } else if (mirChunks && mirChunks.length > 0 && ayah.words.length > 0) {
-        const totalWordChunksInAyah = mirChunks.length;
-        for (let cIdx = 0; cIdx < mirChunks.length; cIdx++) {
-          const chunk = mirChunks[cIdx];
+      } else if (
+        useMirForAyah &&
+        ayah.words.length > 0 &&
+        ((mirChunks && mirChunks.length > 0) || customWbwSplits !== undefined)
+      ) {
+        // Build Mir Mohammadi word cards honoring user's independent manual text & audio overrides
+        let effectiveMirChunks: MirRecitationChunk[];
+        if (customWbwSplits !== undefined) {
+          // Build per-word time table from mirChunks (or fallback word timings) so manual text cuts inherit smooth Mir times
+          const wordTimes: Array<{ s: number; e: number; src?: number }> = new Array(
+            ayah.words.length
+          );
+          if (mirChunks && mirChunks.length > 0) {
+            for (const mc of mirChunks) {
+              const cnt = Math.max(1, mc.endWordIndex - mc.startWordIndex + 1);
+              const span = Math.max(0.15, mc.endTime - mc.startTime);
+              for (let w = mc.startWordIndex; w <= mc.endWordIndex && w < ayah.words.length; w++) {
+                wordTimes[w] = {
+                  s: mc.startTime + (span * (w - mc.startWordIndex)) / cnt,
+                  e: mc.startTime + (span * (w - mc.startWordIndex + 1)) / cnt,
+                  src: mc.sourceAyahNumber,
+                };
+              }
+            }
+          }
+          const manualGroups = buildManualWordRanges(customWbwSplits, ayah.words.length);
+          effectiveMirChunks = manualGroups.map((g, gIdx) => {
+            const customRange = customWbwAudioRanges?.[gIdx];
+            if (
+              customRange &&
+              Number.isFinite(customRange.startTime) &&
+              Number.isFinite(customRange.endTime) &&
+              customRange.endTime > customRange.startTime + 0.05
+            ) {
+              return {
+                startWordIndex: g.startWordIndex,
+                endWordIndex: g.endWordIndex,
+                startTime: customRange.startTime,
+                endTime: customRange.endTime,
+              };
+            }
+            const exactMir = mirChunks?.find(
+              (c) => c.startWordIndex === g.startWordIndex && c.endWordIndex === g.endWordIndex
+            );
+            if (exactMir) return exactMir;
+            const wtStart = wordTimes[g.startWordIndex];
+            const wtEnd = wordTimes[g.endWordIndex];
+            const fallbackStart = wtStart?.s ?? ayah.words[g.startWordIndex]?.startTime ?? 0;
+            const fallbackEnd =
+              wtEnd?.e ?? ayah.words[g.endWordIndex]?.endTime ?? fallbackStart + 0.8;
+            return {
+              startWordIndex: g.startWordIndex,
+              endWordIndex: g.endWordIndex,
+              startTime: fallbackStart,
+              endTime: Math.max(fallbackStart + 0.15, fallbackEnd),
+              ...(wtStart?.src && wtStart.src === wtEnd?.src
+                ? { sourceAyahNumber: wtStart.src }
+                : {}),
+            };
+          });
+        } else {
+          effectiveMirChunks = (mirChunks || []).map((mc, idx) => {
+            const customRange = customWbwAudioRanges?.[idx];
+            if (
+              customRange &&
+              Number.isFinite(customRange.startTime) &&
+              Number.isFinite(customRange.endTime) &&
+              customRange.endTime > customRange.startTime + 0.05
+            ) {
+              return {
+                ...mc,
+                startTime: customRange.startTime,
+                endTime: customRange.endTime,
+                sourceAyahNumber: undefined,
+              };
+            }
+            return mc;
+          });
+        }
+
+        const totalWordChunksInAyah = effectiveMirChunks.length;
+        for (let cIdx = 0; cIdx < effectiveMirChunks.length; cIdx++) {
+          const chunk = effectiveMirChunks[cIdx];
           const chunkWords = ayah.words.slice(chunk.startWordIndex, chunk.endWordIndex + 1);
           if (chunkWords.length === 0) continue;
 
@@ -1322,7 +1660,7 @@ export default function App() {
           const segMeta = wordToSeg[chunk.startWordIndex] || wordToSeg[0];
           const seg = segMeta?.seg || segs[0];
           const endsVocalSegment =
-            cIdx === mirChunks.length - 1 ||
+            cIdx === effectiveMirChunks.length - 1 ||
             Boolean(wordToSeg[chunk.endWordIndex]?.isLastWordInSeg);
           const wordPosLabel =
             totalWordChunksInAyah > 1
@@ -1363,7 +1701,63 @@ export default function App() {
             pageNumber: firstWord.pageNumber || ayah.pageNumber,
             surahName: currentSurah.name,
             isLastOfSegment: endsVocalSegment,
-            isLastOfAyah: cIdx === mirChunks.length - 1,
+            isLastOfAyah: cIdx === effectiveMirChunks.length - 1,
+            segmentText: seg?.text,
+            segmentTextTajweed: seg?.textTajweed,
+            segmentAudioUrl: seg?.audioUrl,
+            segmentStartTime: seg?.startTime,
+            segmentEndTime: seg?.endTime,
+            segmentWords: seg?.words,
+            segmentPositionLabel: wordPosLabel,
+          });
+        }
+      } else if (
+        effectiveWordMushaf === 'qurancdn_wbw' &&
+        customWbwSplits !== undefined &&
+        ayah.words.length > 0
+      ) {
+        const manualGroups = buildManualWordRanges(customWbwSplits, ayah.words.length);
+        const totalWordChunksInAyah = manualGroups.length;
+        for (let cIdx = 0; cIdx < manualGroups.length; cIdx++) {
+          const g = manualGroups[cIdx];
+          const chunkWords = ayah.words.slice(g.startWordIndex, g.endWordIndex + 1);
+          if (chunkWords.length === 0) continue;
+          const firstWord = chunkWords[0];
+          const lastWord = chunkWords[chunkWords.length - 1];
+          const segMeta = wordToSeg[g.startWordIndex] || wordToSeg[0];
+          const seg = segMeta?.seg || segs[0];
+          const endsVocalSegment =
+            cIdx === manualGroups.length - 1 ||
+            Boolean(wordToSeg[g.endWordIndex]?.isLastWordInSeg);
+          const wordPosLabel =
+            totalWordChunksInAyah > 1
+              ? `مقطع ${toArabicDigits(cIdx + 1)}/${toArabicDigits(totalWordChunksInAyah)}`
+              : undefined;
+          const chunkText = chunkWords.map((w) => w.arabic).join(' ');
+          const hasAllTajweed = chunkWords.every((w) => Boolean(w.arabicTajweed));
+          const chunkTajweed = hasAllTajweed
+            ? chunkWords.map((w) => w.arabicTajweed).join(' ')
+            : undefined;
+          const seqUrls = chunkWords
+            .map((w) => w.audioUrl)
+            .filter((u): u is string => Boolean(u));
+          wordCards.push({
+            id: `word-custom-${ayah.id}-${cIdx}-${g.startWordIndex}-${g.endWordIndex}`,
+            text: chunkText,
+            textTajweed: chunkTajweed,
+            audioUrl: seqUrls[0] || firstWord.verseAudioUrl || seg?.audioUrl,
+            wordAudioSequence: seqUrls.length > 1 ? seqUrls : undefined,
+            startTime: 0,
+            endTime: 9999,
+            fallbackAudioUrl: firstWord.verseAudioUrl || seg?.audioUrl,
+            fallbackStartTime: firstWord.startTime ?? seg?.startTime ?? 0,
+            fallbackEndTime: lastWord.endTime ?? seg?.endTime ?? 9999,
+            wordIndexInAyah: g.startWordIndex,
+            ayahNumber: ayah.number,
+            pageNumber: firstWord.pageNumber || ayah.pageNumber,
+            surahName: currentSurah.name,
+            isLastOfSegment: endsVocalSegment,
+            isLastOfAyah: cIdx === manualGroups.length - 1,
             segmentText: seg?.text,
             segmentTextTajweed: seg?.textTajweed,
             segmentAudioUrl: seg?.audioUrl,
@@ -1379,10 +1773,7 @@ export default function App() {
         const isPendingMirAyah =
           useMirForAyah && !mirChunks && !mirFailedKeys[mirKey] && ayah.words.length > 0;
         const isPendingElGamalAyah =
-          wordMushaf === 'hisham_al_gamal' &&
-          isHishamAlGamalAvailableForAyah(currentSurah.number, ayah.number) &&
-          !elGamalSurahChunks &&
-          ayah.words.length > 0;
+          isElGamalAyah && !elGamalSurahChunks && ayah.words.length > 0;
 
         const totalWordsInAyah = segs.reduce((sum, s) => sum + s.words.length, 0);
         let wordIdxInAyah = 0;
@@ -1429,9 +1820,30 @@ export default function App() {
     }
 
     return { word: wordCards, segment: segmentCards, verse: verseCards };
-  }, [currentSurah, ayahsWithSegments, wordMushaf, mirChunksMap, mirFailedKeys, elGamalSurahChunks]);
+  }, [
+    currentSurah,
+    ayahsWithSegments,
+    wordMushaf,
+    mirChunksMap,
+    mirFailedKeys,
+    elGamalSurahChunks,
+    profile.customAyahSplits,
+    profile.customAyahAudioSplits,
+  ]);
 
   const items = cardsByMode[mode] ?? [];
+
+  // After editing an Ayah's manual segment/word splits, keep the user cleanly anchored at that Ayah
+  useEffect(() => {
+    const targetAyah = pendingSegmentSplitAyahRef.current;
+    if (targetAyah === null || (mode !== 'segment' && mode !== 'word') || items.length === 0) return;
+    pendingSegmentSplitAyahRef.current = null;
+    const targetIdx = items.findIndex((c) => c.ayahNumber === targetAyah);
+    if (targetIdx >= 0) {
+      setCurrentIndex(targetIdx);
+      setHistory([]);
+    }
+  }, [items, mode]);
 
   // Build deterministic mode-scoped SRS ID for any card
   const buildCardSrsId = useCallback(
@@ -1693,6 +2105,17 @@ export default function App() {
   modeRef.current = mode;
   const wordMushafRef = useRef<WordMushafId>(wordMushaf);
   wordMushafRef.current = wordMushaf;
+  const readerIdRef = useRef<number>(readerId);
+  readerIdRef.current = readerId;
+
+  const getCurrentAudioProfile = useCallback((): AudioMasteringProfile => {
+    if (modeRef.current === 'word') {
+      if (wordMushafRef.current === 'mir_mohammadi') return 'word_mir';
+      if (wordMushafRef.current === 'hisham_al_gamal') return 'word_elgamal';
+      return 'word_qurancdn';
+    }
+    return `reciter_${readerIdRef.current}`;
+  }, []);
   const currentSurahRef = useRef<Surah | null>(currentSurah);
   currentSurahRef.current = currentSurah;
 
@@ -1707,7 +2130,8 @@ export default function App() {
       endTime?: number,
       words?: Word[],
       cardIndex: number = -1,
-      fallback?: { url?: string; startTime?: number; endTime?: number }
+      fallback?: { url?: string; startTime?: number; endTime?: number },
+      audioSequence?: string[]
     ) => {
       if (!url) {
         // Ensure a queued mastery rewind, SRS launch, or page auto-listen never stalls if a card has no audio URL
@@ -1736,11 +2160,9 @@ export default function App() {
         audioRef.current = createBoostedAudioElement();
       }
       const audio = audioRef.current;
-      const isMirAudio =
-        (modeRef.current === 'word' && wordMushafRef.current === 'mir_mohammadi') ||
-        url.includes('/api/mir/audio/') ||
-        url.includes('eeee20261024_0531eeeee');
-      ensureAudioBoosterActive(audio, isMirAudio ? 'natural' : 'standard');
+      const audioProfile = resolveAudioProfileForUrl(url, readerIdRef.current);
+      const isMirAudio = audioProfile === 'word_mir';
+      ensureAudioBoosterActive(audio, audioProfile);
       const safeStart = startTime !== undefined && startTime >= 0 ? startTime : 0;
       const safeEnd = endTime !== undefined && endTime > safeStart ? endTime : 9999;
 
@@ -1770,6 +2192,8 @@ export default function App() {
         fallback: resolvedFallback,
         usedFallback: false,
         recoveryAttempts: 0,
+        sequenceUrls: audioSequence && audioSequence.length > 1 ? audioSequence : undefined,
+        sequenceIndex: 0,
       };
       playbackSessionRef.current = sessionObj;
       const initialWordIdx = words && words.length > 0 ? 0 : -1;
@@ -1971,6 +2395,24 @@ export default function App() {
         const session = playbackSessionRef.current;
         if (!session || session !== sessionObj) return;
 
+        // If this card is a multi-clip merged Word-by-Word sequence, play the next clip seamlessly
+        if (
+          session.sequenceUrls &&
+          session.sequenceUrls.length > 1 &&
+          (session.sequenceIndex ?? 0) + 1 < session.sequenceUrls.length
+        ) {
+          const nextClipIdx = (session.sequenceIndex ?? 0) + 1;
+          const nextUrl = session.sequenceUrls[nextClipIdx];
+          session.sequenceIndex = nextClipIdx;
+          session.url = nextUrl;
+          session.startTime = 0;
+          session.endTime = 9999;
+          session.seekReady = true;
+          ensureAudioBoosterActive(audio, resolveAudioProfileForUrl(nextUrl, readerIdRef.current));
+          loadSourceWithWatchdog(nextUrl, 0);
+          return;
+        }
+
         const cumState = cumulativeLoopRef.current;
         const isCumulativeRunning = cumState.active && !cumState.isPaused;
         const mLoop = masteryLoopRef.current;
@@ -1996,8 +2438,22 @@ export default function App() {
 
         if (shouldRepeat) {
           session.repeatCount += 1;
-          session.seekReady = false;
           setCurrentRepeatNum(session.repeatCount);
+          // Multi-clip merged card repeat: restart from clip 0
+          if (session.sequenceUrls && session.sequenceUrls.length > 1) {
+            session.sequenceIndex = 0;
+            session.url = session.sequenceUrls[0];
+            session.startTime = 0;
+            session.endTime = 9999;
+            session.seekReady = true;
+            ensureAudioBoosterActive(
+              audio,
+              resolveAudioProfileForUrl(session.url, readerIdRef.current)
+            );
+            loadSourceWithWatchdog(session.url, 0);
+            return;
+          }
+          session.seekReady = false;
           muteAudioEnvelopeForSeek(audio);
           const settleRepeatSeek = () => {
             if (seekSettleTimerRef.current !== null) {
@@ -2135,12 +2591,17 @@ export default function App() {
           if (hasWords && session.words) {
             let matchedIdx = -1;
             for (let i = 0; i < session.words.length; i++) {
-              const w = session.words[i];
-              const ws = w.startTime ?? 0;
-              const we = w.endTime ?? ws + 0.4;
-              if (now >= ws - 0.05 && now <= we + 0.06) {
+              const ws = session.words[i].startTime ?? 0;
+              if (now >= ws - 0.02) {
                 matchedIdx = i;
+              } else {
                 break;
+              }
+            }
+            if (matchedIdx === -1 && session.words.length > 0) {
+              const firstEnd = session.words[0].endTime ?? 0.5;
+              if (now <= firstEnd + 0.05) {
+                matchedIdx = 0;
               }
             }
             // Only trigger a React state update when the active word genuinely changes
@@ -2596,8 +3057,8 @@ export default function App() {
     };
 
     const prefetchMir = async () => {
-      const firstBatch = upcoming.slice(0, 2);
-      const restBatch = upcoming.slice(2);
+      const activeTarget = upcoming[0];
+      const restBatch = upcoming.slice(1, 5);
 
       const processAyah = async (ayah: Ayah) => {
         if (cancelled) return;
@@ -2638,8 +3099,13 @@ export default function App() {
         }
       };
 
-      await Promise.allSettled(firstBatch.map(processAyah));
+      // Prioritize the active Ayah FIRST & ALONE so zero concurrent fetches or decodes delay initial playback!
+      if (activeTarget) {
+        await processAyah(activeTarget);
+      }
       for (const ayah of restBatch) {
+        if (cancelled) break;
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 60));
         if (cancelled) break;
         await processAyah(ayah);
       }
@@ -2652,11 +3118,29 @@ export default function App() {
   }, [mode, wordMushaf, currentSurah, activeAyahNumber]);
 
   // Unified Word-by-Word audio player supporting Sheikh Ibrahim Mir Mohammadi, Sheikh Hisham Al-Gamal,
-  // and standalone Quran.com WBW MP3s with automatic zero-silence fallback
+  // and standalone Quran.com WBW MP3s with instant streaming startup and zero-silence fallback
   const playWordAudio = useCallback(
     (item: FlattenedCardItem, idx: number) => {
       const token = ++wordPlayTokenRef.current;
       const surah = currentSurahRef.current;
+
+      // Multi-clip custom merged card (Hisham Al-Gamal or QuranCDN WBW)
+      if (item.wordAudioSequence && item.wordAudioSequence.length > 1) {
+        playAudioSegment(
+          item.wordAudioSequence[0],
+          0,
+          9999,
+          undefined,
+          idx,
+          {
+            url: item.fallbackAudioUrl,
+            startTime: item.fallbackStartTime,
+            endTime: item.fallbackEndTime,
+          },
+          item.wordAudioSequence
+        );
+        return;
+      }
 
       // Sheikh Hisham Al-Gamal: direct same-origin boosted MP3 for every recorded word/chunk
       if (
@@ -2701,13 +3185,16 @@ export default function App() {
           return match || chunks[0];
         };
 
+        // Always start playback SYNCHRONOUSLY inside the click/swipe gesture:
+        // use RAM Blob URL if already warmed, otherwise stream immediately from same-origin
+        // HTTP-Range proxy `/api/mir/audio/SSSAAA.mp3` while warming the Blob silently in background!
         const playResolvedMirTiming = (
           timing: { startTime: number; endTime: number; sourceAyahNumber?: number },
           ownBlobUrl?: string
         ) => {
           const srcAyah = timing.sourceAyahNumber ?? item.ayahNumber;
           const directBlob =
-            srcAyah === item.ayahNumber && ownBlobUrl
+            srcAyah === item.ayahNumber && ownBlobUrl && ownBlobUrl.startsWith('blob:')
               ? ownBlobUrl
               : getCachedMirBlobUrl(surah.number, srcAyah);
 
@@ -2724,37 +3211,21 @@ export default function App() {
             return;
           }
 
-          ensureMirVerseBlobUrl(surah.number, srcAyah).then((blobUrl) => {
-            if (wordPlayTokenRef.current !== token) return;
-            if (blobUrl) {
-              setProtectedMirBlobUrl(blobUrl);
-              playAudioSegment(
-                blobUrl,
-                timing.startTime,
-                timing.endTime,
-                undefined,
-                idx,
-                fallbackConfig
-              );
-              return;
-            }
-            playAudioSegment(
-              fallbackConfig.url,
-              fallbackConfig.startTime,
-              fallbackConfig.endTime,
-              undefined,
-              idx
-            );
-          });
+          const streamUrl = getMirMohammadiVerseUrl(surah.number, srcAyah);
+          playAudioSegment(
+            streamUrl,
+            timing.startTime,
+            timing.endTime,
+            undefined,
+            idx,
+            fallbackConfig
+          );
+          void ensureMirVerseBlobUrl(surah.number, srcAyah);
         };
 
-        // Fast path: chunk already has exact timing and plays from a spilled neighbor Ayah MP3
-        if (
-          item.mirStartTime !== undefined &&
-          item.mirEndTime !== undefined &&
-          item.mirSourceAyahNumber !== undefined &&
-          item.mirSourceAyahNumber !== item.ayahNumber
-        ) {
+        // INSTANT FAST PATH: chunk already carries exact start/end timestamps (from localStorage, RAM, or custom edit)
+        // -> play synchronously with ZERO network await and ZERO startup hang!
+        if (item.mirStartTime !== undefined && item.mirEndTime !== undefined) {
           playResolvedMirTiming({
             startTime: item.mirStartTime,
             endTime: item.mirEndTime,
@@ -3948,7 +4419,7 @@ export default function App() {
       if (!audioRef.current) {
         audioRef.current = createBoostedAudioElement();
       }
-      ensureAudioBoosterActive(audioRef.current, 'standard');
+      ensureAudioBoosterActive(audioRef.current, getCurrentAudioProfile());
 
       const stackEl = cardStackRef.current;
       const topEl = topSlotRef.current;
@@ -4122,22 +4593,29 @@ export default function App() {
     handleSwipe,
   ]);
 
-  // Auto-resume queued cumulative, page auto-listen, or continuous glide as soon as verse prefetch / silence analysis finishes
+  // Auto-resume queued cumulative, page auto-listen, continuous glide, or manual play as soon as verse prefetch finishes
   useEffect(() => {
     if (modeRef.current === 'verse') return;
+    if (isActiveCardPreparing || !activeCardItem) return;
+
     const mLoop = masteryLoopRef.current;
     if (
-      !isActiveCardPreparing &&
       pendingCumulativeResumeRef.current &&
       ((cumulativeLoopRef.current.active && !cumulativeLoopRef.current.isPaused) ||
         (mLoop.phase === 'page_auto_listen' && !mLoop.isListenPaused) ||
-        isContinuousPlayRef.current) &&
-      activeCardItem
+        isContinuousPlayRef.current)
     ) {
       pendingCumulativeResumeRef.current = false;
+      pendingManualPlayAfterPrepareRef.current = false;
       triggerContinuousForwardGlide();
+      return;
     }
-  }, [isActiveCardPreparing, activeCardItem, triggerContinuousForwardGlide]);
+
+    if (pendingManualPlayAfterPrepareRef.current) {
+      pendingManualPlayAfterPrepareRef.current = false;
+      playCardItem(activeCardItem, currentIndex, false);
+    }
+  }, [isActiveCardPreparing, activeCardItem, currentIndex, triggerContinuousForwardGlide, playCardItem]);
 
   // Stop Cumulative Sequential Linking automatically if Surah or Mode changes
   useEffect(() => {
@@ -4163,7 +4641,7 @@ export default function App() {
       if (!audioRef.current) {
         audioRef.current = createBoostedAudioElement();
       }
-      ensureAudioBoosterActive(audioRef.current, 'standard');
+      ensureAudioBoosterActive(audioRef.current, getCurrentAudioProfile());
 
       const resolvedPage =
         targetPageNumber ??
@@ -5022,7 +5500,7 @@ export default function App() {
       if (!audioRef.current) {
         audioRef.current = createBoostedAudioElement();
       }
-      ensureAudioBoosterActive(audioRef.current, 'standard');
+      ensureAudioBoosterActive(audioRef.current, getCurrentAudioProfile());
 
       const viewportW = typeof window !== 'undefined' ? window.innerWidth : 440;
       const exitX = (direction === 'next' ? 1 : -1) * Math.max(viewportW * 0.96, 440);
@@ -5132,6 +5610,15 @@ export default function App() {
       return;
     }
 
+    if (isActiveCardPreparing && !topCardItem) {
+      if (isContinuousPlay) {
+        pendingCumulativeResumeRef.current = true;
+      } else {
+        pendingManualPlayAfterPrepareRef.current = true;
+      }
+      return;
+    }
+
     if (!topCardItem && isContinuousPlay && activeCardItem) {
       triggerContinuousForwardGlide();
       return;
@@ -5144,6 +5631,7 @@ export default function App() {
     playCardItem(targetItem, targetIdx, isTopCardFlipped);
   }, [
     mode,
+    isActiveCardPreparing,
     handleToggleCumulativePause,
     handleTogglePageAutoListenPause,
     isPlaying,
@@ -5437,7 +5925,7 @@ export default function App() {
         if (!audioRef.current) {
           audioRef.current = createBoostedAudioElement();
         }
-        ensureAudioBoosterActive(audioRef.current, 'standard');
+        ensureAudioBoosterActive(audioRef.current, getCurrentAudioProfile());
       }
 
       if (surahId === selectedSurahId) {
@@ -5487,7 +5975,7 @@ export default function App() {
         if (!audioRef.current) {
           audioRef.current = createBoostedAudioElement();
         }
-        ensureAudioBoosterActive(audioRef.current, 'standard');
+        ensureAudioBoosterActive(audioRef.current, getCurrentAudioProfile());
       }
 
       if (targetSurah.id === selectedSurahId) {
@@ -5660,7 +6148,7 @@ export default function App() {
       modalAudioRef.current.onended = () => setIsModalAyahPlaying(false);
     }
     const audio = modalAudioRef.current;
-    ensureAudioBoosterActive(audio);
+    ensureAudioBoosterActive(audio, `reciter_${readerIdRef.current}`);
     if (isModalAyahPlaying) {
       audio.pause();
       setIsModalAyahPlaying(false);
@@ -5732,7 +6220,8 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (isAyahShareModalOpen) setIsAyahShareModalOpen(false);
+        if (editingSplitsAyahNumber !== null) setEditingSplitsAyahNumber(null);
+        else if (isAyahShareModalOpen) setIsAyahShareModalOpen(false);
         else if (isOrnamentModalOpen) setIsOrnamentModalOpen(false);
         else if (isReaderModalOpen) setIsReaderModalOpen(false);
         else if (isSRSOpen) setIsSRSOpen(false);
@@ -5741,7 +6230,15 @@ export default function App() {
         return;
       }
 
-      if (isSettingsOpen || isReaderModalOpen || isOrnamentModalOpen || isSRSOpen || selectedAyahDetails || isAyahShareModalOpen) return;
+      if (
+        isSettingsOpen ||
+        isReaderModalOpen ||
+        isOrnamentModalOpen ||
+        isSRSOpen ||
+        selectedAyahDetails ||
+        isAyahShareModalOpen ||
+        editingSplitsAyahNumber !== null
+      ) return;
 
       if (mode === 'verse') {
         if (e.key === 'ArrowRight' || e.key === 'Enter') {
@@ -5796,6 +6293,7 @@ export default function App() {
     isSRSOpen,
     selectedAyahDetails,
     isAyahShareModalOpen,
+    editingSplitsAyahNumber,
     handleAnimatedSwipe,
     handleVerseSwipe,
     handleUndo,
@@ -7529,6 +8027,125 @@ export default function App() {
                     />
                   </div>
 
+                  {/* Manual Segment / Word-Mode Splitter & Word Highlight Calibration Row (All 3 Modes) */}
+                  {(mode === 'segment' || mode === 'verse' || mode === 'word') && currentSurah && (() => {
+                    const targetAyahNum =
+                      mode === 'verse'
+                        ? activeCardItem?.ayahNumber || 1
+                        : topCardItem?.ayahNumber || activeCardItem?.ayahNumber || 1;
+                    const targetAyah = ayahsWithSegments.find((a) => a.number === targetAyahNum);
+                    if (!targetAyah || targetAyah.words.length <= 1) return null;
+
+                    const effectiveWbwMushaf: WordMushafId =
+                      wordMushaf === 'hisham_al_gamal' &&
+                      !isHishamAlGamalAvailableForAyah(currentSurah.number, targetAyah.number)
+                        ? 'mir_mohammadi'
+                        : wordMushaf;
+
+                    const hasCustomText =
+                      mode === 'word'
+                        ? profile.customAyahSplits?.[
+                            getCustomWordModeSplitKey(
+                              effectiveWbwMushaf,
+                              currentSurah.number,
+                              targetAyah.number
+                            )
+                          ] !== undefined
+                        : profile.customAyahSplits?.[
+                            getCustomSplitKey(currentSurah.number, targetAyah.number)
+                          ] !== undefined;
+                    const hasCustomAudio =
+                      mode === 'word'
+                        ? effectiveWbwMushaf === 'mir_mohammadi' &&
+                          profile.customAyahAudioSplits?.[
+                            getCustomWordModeAudioSplitKey(
+                              effectiveWbwMushaf,
+                              currentSurah.number,
+                              targetAyah.number
+                            )
+                          ] !== undefined
+                        : profile.customAyahAudioSplits?.[
+                            getCustomAudioSplitKey(readerId, currentSurah.number, targetAyah.number)
+                          ] !== undefined;
+                    const hasCustomWords =
+                      mode !== 'word' &&
+                      profile.customAyahWordTimings?.[
+                        getCustomWordTimingsKey(readerId, currentSurah.number, targetAyah.number)
+                      ] !== undefined;
+                    const hasCustom =
+                      mode === 'verse'
+                        ? hasCustomWords
+                        : mode === 'word'
+                          ? hasCustomText || hasCustomAudio
+                          : hasCustomText || hasCustomAudio || hasCustomWords;
+
+                    const wordModeAyahCardCount =
+                      mode === 'word'
+                        ? cardsByMode.word.filter((c) => c.ayahNumber === targetAyah.number).length
+                        : targetAyah.segments.length;
+
+                    return (
+                      <div
+                        className="flex items-center justify-between gap-2 pt-2 border-t"
+                        style={{ borderColor: 'var(--app-modal-border)' }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold flex items-center gap-1.5">
+                            <span>
+                              {mode === 'verse'
+                                ? 'ضبط حركة العلامة على الكلمات'
+                                : mode === 'word'
+                                  ? 'تعديل تقطيع كلمات الآية'
+                                  : 'تعديل تقطيع ومزامنة الآية'}
+                            </span>
+                            {hasCustom && (
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded font-bold"
+                                style={{
+                                  backgroundColor: 'var(--app-button)',
+                                  color: 'var(--app-button-text)',
+                                }}
+                              >
+                                مخصّص
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] truncate" style={{ color: 'var(--app-modal-muted)' }}>
+                            {mode === 'verse' ? (
+                              <>
+                                سورة {currentSurah.name} · آية {toArabicDigits(targetAyah.number)} ({toArabicDigits(targetAyah.words.filter((w) => w.charType === 'word').length)} كلمة)
+                              </>
+                            ) : (
+                              <>
+                                سورة {currentSurah.name} · آية {toArabicDigits(targetAyah.number)} ({toArabicDigits(wordModeAyahCardCount)}{' '}
+                                {wordModeAyahCardCount === 1 ? 'كارت' : wordModeAyahCardCount === 2 ? 'كارتان' : 'كروت'})
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopAudio();
+                            setIsSettingsOpen(false);
+                            setEditingSplitsMode(mode);
+                            setEditingSplitsInitialTab(mode === 'verse' ? 'words' : 'text');
+                            setEditingSplitsAyahNumber(targetAyah.number);
+                          }}
+                          className="px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer hover:opacity-90"
+                          style={{
+                            backgroundColor: 'var(--app-button)',
+                            borderColor: 'var(--app-button)',
+                            color: 'var(--app-button-text)',
+                          }}
+                        >
+                          {mode === 'verse' ? <Highlighter size={13} /> : <Scissors size={13} />}
+                          <span>{mode === 'verse' ? 'ضبط العلامة' : 'تعديل التقطيع'}</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+
                   {/* Card Ornament Manager Row */}
                   <div
                     className="flex items-center justify-between gap-2 pt-2 border-t"
@@ -7568,10 +8185,10 @@ export default function App() {
                     <span>
                       {mode === 'word'
                         ? wordMushaf === 'mir_mohammadi'
-                          ? 'الشيخ إبراهيم مير محمدي · الصوت الطبيعي بدون معالجة'
+                          ? 'الشيخ إبراهيم مير محمدي · صوت نقي وموحّد المستوى'
                           : wordMushaf === 'hisham_al_gamal'
-                            ? 'الشيخ هشام الجمل · تلاوة معلمة كلمة بكلمة'
-                            : 'مصحف الكلمات المنفردة · نطق مستقل لكل كلمة'
+                            ? 'الشيخ هشام الجمل · صوت نقي وموحّد المستوى'
+                            : 'مصحف الكلمات المنفردة · صوت نقي وموحّد المستوى'
                         : mode === 'verse'
                           ? `${currentReaderName} · تلاوة الآية كاملة بجودة عالية`
                           : `${currentReaderName} · جودة عالية وتقسيم بالوقفات الصوتية`}
@@ -7965,7 +8582,7 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Curated 4-Reciters Sub-Modal */}
+      {/* Curated Reciters Sub-Modal (12 HQ Reciters / 3 Word-by-Word Voices) */}
       <AnimatePresence>
         {isReaderModalOpen && (
           <motion.div
@@ -7982,27 +8599,54 @@ export default function App() {
               exit={{ y: 8, opacity: 0 }}
               transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl shadow-2xl border p-4 space-y-3"
+              className="w-full max-w-sm max-h-[86dvh] rounded-2xl shadow-2xl border p-4 flex flex-col gap-3 overflow-hidden"
               style={{
                 backgroundColor: 'var(--app-modal)',
                 borderColor: 'var(--app-modal-border)',
                 color: 'var(--app-modal-text)',
               }}
             >
-              <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--app-modal-border)' }}>
+              <div className="flex items-center justify-between pb-2 border-b shrink-0" style={{ borderColor: 'var(--app-modal-border)' }}>
                 <h3 className="font-amiri text-xl font-bold">
-                  {mode === 'word' ? 'قارئ وضع كلمة بكلمة' : 'اختيار القارئ'}
+                  {mode === 'word'
+                    ? `قارئ وضع كلمة بكلمة (${toArabicDigits(WORD_MUSHAFS.length)})`
+                    : `اختيار القارئ (${toArabicDigits(READERS.length)})`}
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setIsReaderModalOpen(false)}
+                  onClick={() => {
+                    setReaderSearch('');
+                    setIsReaderModalOpen(false);
+                  }}
                   className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-black/10 cursor-pointer"
                 >
                   <X size={17} />
                 </button>
               </div>
 
-              <div className="space-y-2">
+              {mode !== 'word' && (
+                <div className="relative shrink-0">
+                  <Search
+                    size={15}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    style={{ color: 'var(--app-modal-muted)' }}
+                  />
+                  <input
+                    type="text"
+                    value={readerSearch}
+                    onChange={(e) => setReaderSearch(e.target.value)}
+                    placeholder="ابحث عن الشيخ..."
+                    className="w-full pr-9 pl-3 py-2 rounded-xl border text-xs outline-none"
+                    style={{
+                      backgroundColor: 'var(--app-modal-surface)',
+                      borderColor: 'var(--app-modal-border)',
+                      color: 'var(--app-modal-text)',
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar space-y-2 py-0.5">
                 {mode === 'word'
                   ? WORD_MUSHAFS.map((m) => {
                       const isSelected = wordMushaf === m.id;
@@ -8037,7 +8681,19 @@ export default function App() {
                         </button>
                       );
                     })
-                  : READERS.map((r) => {
+                  : READERS.filter((r) => {
+                      const q = readerSearch
+                        .trim()
+                        .replace(/[أإآ]/g, 'ا')
+                        .replace(/ة/g, 'ه')
+                        .replace(/ى/g, 'ي');
+                      if (!q) return true;
+                      const hay = `${r.name} ${r.style}`
+                        .replace(/[أإآ]/g, 'ا')
+                        .replace(/ة/g, 'ه')
+                        .replace(/ى/g, 'ي');
+                      return hay.includes(q);
+                    }).map((r) => {
                       const isSelected = readerId === r.id;
                       return (
                         <button
@@ -8050,6 +8706,7 @@ export default function App() {
                               segment: { ...prev.segment, readerId: r.id },
                               verse: { ...prev.verse, readerId: r.id },
                             }));
+                            setReaderSearch('');
                             setIsReaderModalOpen(false);
                           }}
                           className="w-full px-3.5 py-2.5 rounded-xl border flex items-center justify-between text-right cursor-pointer transition-colors"
@@ -8435,6 +9092,34 @@ export default function App() {
                     </button>
                   )}
 
+                  {selectedAyahDetails.words.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopAudio();
+                        setEditingSplitsMode(mode);
+                        setEditingSplitsInitialTab(mode === 'verse' ? 'words' : 'text');
+                        setEditingSplitsAyahNumber(selectedAyahDetails.number);
+                      }}
+                      className="min-h-[44px] py-2.5 px-3 sm:px-3.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap hover:opacity-90"
+                      style={{
+                        backgroundColor: 'var(--app-modal-surface)',
+                        borderColor: 'var(--app-modal-border)',
+                        color: 'var(--app-modal-text)',
+                      }}
+                      title="تعديل تقطيع المقاطع والكلمات وضبط حركة العلامة يدوياً"
+                    >
+                      {mode === 'verse' ? <Highlighter size={15} /> : <Scissors size={15} />}
+                      <span>
+                        {mode === 'verse'
+                          ? 'ضبط العلامة'
+                          : mode === 'word'
+                            ? 'تقطيع الكلمات'
+                            : 'تقطيع ومزامنة'}
+                      </span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -8594,6 +9279,162 @@ export default function App() {
           );
         })()}
       </AnimatePresence>
+
+      {/* Manual Segment / Word-Mode Splitter & Word Highlight Calibration Modal */}
+      {editingSplitsAyahNumber !== null && currentSurah && (() => {
+        const splitAyah = ayahsWithSegments.find((a) => a.number === editingSplitsAyahNumber);
+        if (!splitAyah) return null;
+        const rawAyah = currentSurah.ayahs.find((a) => a.number === editingSplitsAyahNumber) ?? splitAyah;
+        const wordTokens = splitAyah.words.filter((w) => w.charType === 'word');
+
+        if (editingSplitsMode === 'word') {
+          const isElGamalAyah =
+            wordMushaf === 'hisham_al_gamal' &&
+            isHishamAlGamalAvailableForAyah(currentSurah.number, splitAyah.number);
+          const effectiveWbwMushaf: WordMushafId = isElGamalAyah
+            ? 'hisham_al_gamal'
+            : wordMushaf === 'mir_mohammadi' || wordMushaf === 'hisham_al_gamal'
+              ? 'mir_mohammadi'
+              : 'qurancdn_wbw';
+          const wordMushafName =
+            WORD_MUSHAFS.find((m) => m.id === effectiveWbwMushaf)?.name || 'قارئ كلمة بكلمة';
+
+          const existingWbwTextSplits =
+            profile.customAyahSplits?.[
+              getCustomWordModeSplitKey(effectiveWbwMushaf, currentSurah.number, splitAyah.number)
+            ];
+          const existingWbwAudioRanges =
+            effectiveWbwMushaf === 'mir_mohammadi'
+              ? profile.customAyahAudioSplits?.[
+                  getCustomWordModeAudioSplitKey(
+                    effectiveWbwMushaf,
+                    currentSurah.number,
+                    splitAyah.number
+                  )
+                ]
+              : undefined;
+
+          let initialAutoSplits: number[] = [];
+          let initialAutoAudio: Array<{ startTime: number; endTime: number }> | undefined;
+          let overrideAudioUrl: string | undefined;
+          let wordAudioClipsByWordIndex: Array<string | undefined> | undefined;
+
+          if (effectiveWbwMushaf === 'mir_mohammadi') {
+            overrideAudioUrl =
+              getCachedMirBlobUrl(currentSurah.number, splitAyah.number) ||
+              getMirMohammadiVerseUrl(currentSurah.number, splitAyah.number);
+            const mirChunks = mirChunksMap[getMirVerseKey(currentSurah.number, splitAyah.number)];
+            if (mirChunks && mirChunks.length > 0) {
+              initialAutoSplits = mirChunks
+                .slice(0, -1)
+                .map((c) => c.endWordIndex)
+                .filter((idx) => idx >= 0 && idx < wordTokens.length - 1);
+              initialAutoAudio = mirChunks.map((c) => ({
+                startTime: c.startTime,
+                endTime: c.endTime,
+              }));
+            } else {
+              initialAutoSplits = Array.from({ length: Math.max(0, wordTokens.length - 1) }, (_, i) => i);
+            }
+          } else if (effectiveWbwMushaf === 'hisham_al_gamal') {
+            const rawElGamal = elGamalSurahChunks?.[splitAyah.number];
+            const fitted =
+              rawElGamal && wordTokens.length > 0
+                ? fitElGamalChunksToWordCount(rawElGamal, wordTokens.length)
+                : [];
+            if (fitted.length > 0) {
+              initialAutoSplits = fitted
+                .slice(0, -1)
+                .map((c) => c.endWordIndex)
+                .filter((idx) => idx >= 0 && idx < wordTokens.length - 1);
+              wordAudioClipsByWordIndex = wordTokens.map((_, wIdx) => {
+                const match = fitted.find((c) => wIdx >= c.startWordIndex && wIdx <= c.endWordIndex);
+                return match?.audioUrl;
+              });
+            } else {
+              initialAutoSplits = Array.from({ length: Math.max(0, wordTokens.length - 1) }, (_, i) => i);
+              wordAudioClipsByWordIndex = wordTokens.map((w) => w.audioUrl);
+            }
+          } else {
+            initialAutoSplits = Array.from({ length: Math.max(0, wordTokens.length - 1) }, (_, i) => i);
+            wordAudioClipsByWordIndex = wordTokens.map((w) => w.audioUrl);
+          }
+
+          return (
+            <SegmentSplitterModal
+              isOpen={true}
+              onClose={() => setEditingSplitsAyahNumber(null)}
+              initialTab="text"
+              modeLabel="وضع كلمة بكلمة"
+              surahName={currentSurah.name}
+              ayah={splitAyah}
+              overrideAudioUrl={overrideAudioUrl}
+              initialAutoSplitIndices={initialAutoSplits}
+              initialAutoAudioRanges={initialAutoAudio}
+              wordAudioClipsByWordIndex={wordAudioClipsByWordIndex}
+              hideAudioTab={effectiveWbwMushaf !== 'mir_mohammadi'}
+              hideWordsTab={true}
+              readerId={readerId}
+              readerName={wordMushafName}
+              playbackRate={playbackRate}
+              isTajweedEnabled={isTajweedEnabled}
+              currentCustomTextSplits={existingWbwTextSplits}
+              currentCustomAudioRanges={existingWbwAudioRanges}
+              onSave={(payload) => {
+                stopAudio();
+                handleSaveCustomAyahSplits(currentSurah.number, splitAyah.number, payload, 'word');
+              }}
+            />
+          );
+        }
+
+        const cacheKey = splitAyah.audioUrl ? getAcousticCacheKey(readerId, splitAyah.audioUrl) : '';
+        const acousticPauses = cacheKey
+          ? (acousticPausesMap[cacheKey] ?? getCachedAcousticPauses(readerId, splitAyah.audioUrl))
+          : undefined;
+        const speechBounds = cacheKey ? getCachedSpeechBounds(readerId, splitAyah.audioUrl) : undefined;
+        const autoBaseWords =
+          speechBounds && shouldRescaleWordTimings(readerId, rawAyah.words, speechBounds)
+            ? rescaleWordsToSpeechSpan(rawAyah.words, speechBounds.speechStart, speechBounds.speechEnd)
+            : rawAyah.words;
+        const existingCustomSplits =
+          profile.customAyahSplits?.[getCustomSplitKey(currentSurah.number, splitAyah.number)];
+        const existingCustomAudioRanges =
+          profile.customAyahAudioSplits?.[
+            getCustomAudioSplitKey(readerId, currentSurah.number, splitAyah.number)
+          ];
+        const existingCustomWordTimings =
+          profile.customAyahWordTimings?.[
+            getCustomWordTimingsKey(readerId, currentSurah.number, splitAyah.number)
+          ];
+        return (
+          <SegmentSplitterModal
+            isOpen={true}
+            onClose={() => setEditingSplitsAyahNumber(null)}
+            initialTab={editingSplitsInitialTab}
+            surahName={currentSurah.name}
+            ayah={splitAyah}
+            autoBaseWords={autoBaseWords}
+            readerId={readerId}
+            readerName={currentReaderName}
+            playbackRate={playbackRate}
+            isTajweedEnabled={isTajweedEnabled}
+            acousticPauses={acousticPauses}
+            currentCustomTextSplits={existingCustomSplits}
+            currentCustomAudioRanges={existingCustomAudioRanges}
+            currentCustomWordTimings={existingCustomWordTimings}
+            onSave={(payload) => {
+              stopAudio();
+              handleSaveCustomAyahSplits(
+                currentSurah.number,
+                splitAyah.number,
+                payload,
+                editingSplitsMode
+              );
+            }}
+          />
+        );
+      })()}
 
       {/* High-Resolution Ayah Share Image & Video Modal */}
       {selectedAyahDetails && currentSurah && (() => {

@@ -28,6 +28,7 @@ import {
   createBoostedAudioElement,
   ensureAudioBoosterActive,
   fadeOutAndPauseAudio,
+  resolveAudioProfileForUrl,
 } from '../services/audioBooster';
 import {
   renderAyahShareImage,
@@ -235,7 +236,7 @@ const AyahShareImageModal: React.FC<AyahShareImageModalProps> = ({
         previewAudioRef.current = createBoostedAudioElement();
       }
       const audio = previewAudioRef.current;
-      ensureAudioBoosterActive(audio, 'standard');
+      ensureAudioBoosterActive(audio, resolveAudioProfileForUrl(url));
 
       const safeStart = Math.max(0, startTime || 0);
       const safeEnd = endTime > safeStart ? endTime : 9999;

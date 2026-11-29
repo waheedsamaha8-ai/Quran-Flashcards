@@ -1,4 +1,5 @@
 import type { AcousticPauseBoundary } from './audioSilenceAnalyzer';
+import type { CustomSegmentAudioRange } from '../types/quran';
 
 export interface Word {
   id: string;
@@ -136,7 +137,9 @@ const PAUSE_SYMBOL_REGEX = /[ۖۗۘۙۚۛۜ]/;
 export const buildAyahSegments = (
   ayah: Pick<Ayah, 'id' | 'number' | 'text' | 'textTajweed' | 'words' | 'audioUrl'>,
   acousticPauses?: AcousticPauseBoundary[],
-  readerId?: number
+  readerId?: number,
+  customSplitAfterIndices?: number[],
+  customAudioRanges?: CustomSegmentAudioRange[]
 ): Segment[] => {
   const words = ayah.words.filter((w) => w.charType === 'word');
   if (words.length === 0) {
@@ -169,33 +172,43 @@ export const buildAyahSegments = (
     }
   }
 
-  // Collect exact reciter pause boundaries (0-based index of last word before pause):
-  // - When real MP3 waveform analysis is available, acoustic silences are the primary truth;
-  //   only large uncaptured timestamp gaps (>= 550ms Murattal / >= 1200ms Muallim) act as safety backup
-  //   if no acoustic pause already sits on the same or adjacent word.
-  // - Before waveform decode completes, fall back to reciter-calibrated timestamp gaps.
-  const fallbackGapThresholdSec = isMuallim ? 0.55 : 0.14;
-  const acousticBackupGapSec = isMuallim ? 1.2 : 0.55;
+  // Collect split boundaries (0-based index of last word before split):
+  // - If the user defined manual splits for this Ayah, honor them strictly (even [] for 1 unified card).
+  // - Otherwise use exact reciter acoustic silences + calibrated timestamp-gap fallback.
   const splitAfterIndices: number[] = [];
 
-  for (let i = 0; i < words.length - 1; i++) {
-    const cur = words[i];
-    const next = words[i + 1];
+  if (customSplitAfterIndices !== undefined) {
+    const validManual = Array.from(
+      new Set(
+        customSplitAfterIndices
+          .map((n) => Math.floor(n))
+          .filter((n) => Number.isFinite(n) && n >= 0 && n < words.length - 1)
+      )
+    ).sort((a, b) => a - b);
+    splitAfterIndices.push(...validManual);
+  } else {
+    const fallbackGapThresholdSec = isMuallim ? 0.55 : 0.14;
+    const acousticBackupGapSec = isMuallim ? 1.2 : 0.55;
 
-    const timestampGap =
-      cur.endTime !== undefined && next.startTime !== undefined
-        ? next.startTime - cur.endTime
-        : 0;
+    for (let i = 0; i < words.length - 1; i++) {
+      const cur = words[i];
+      const next = words[i + 1];
 
-    if (hasAcousticAnalysis) {
-      const hasAcousticPause = acousticMap.has(i);
-      const hasAdjacentAcoustic = acousticMap.has(i - 1) || acousticMap.has(i + 1);
-      const hasLargeBackupGap = !hasAdjacentAcoustic && timestampGap >= acousticBackupGapSec;
-      if (hasAcousticPause || hasLargeBackupGap) {
+      const timestampGap =
+        cur.endTime !== undefined && next.startTime !== undefined
+          ? next.startTime - cur.endTime
+          : 0;
+
+      if (hasAcousticAnalysis) {
+        const hasAcousticPause = acousticMap.has(i);
+        const hasAdjacentAcoustic = acousticMap.has(i - 1) || acousticMap.has(i + 1);
+        const hasLargeBackupGap = !hasAdjacentAcoustic && timestampGap >= acousticBackupGapSec;
+        if (hasAcousticPause || hasLargeBackupGap) {
+          splitAfterIndices.push(i);
+        }
+      } else if (timestampGap >= fallbackGapThresholdSec) {
         splitAfterIndices.push(i);
       }
-    } else if (timestampGap >= fallbackGapThresholdSec) {
-      splitAfterIndices.push(i);
     }
   }
 
@@ -274,6 +287,18 @@ export const buildAyahSegments = (
       }
     }
 
+    // Apply user's independent manual audio boundaries when defined for this segment
+    const manualAudio = customAudioRanges?.[idx];
+    if (
+      manualAudio &&
+      Number.isFinite(manualAudio.startTime) &&
+      Number.isFinite(manualAudio.endTime) &&
+      manualAudio.endTime > manualAudio.startTime + 0.05
+    ) {
+      startTime = Math.max(0, manualAudio.startTime);
+      endTime = manualAudio.endTime;
+    }
+
     return {
       id: `seg-${ayah.id}-${idx}-${chunk.startIdx}-${chunk.endIdx}`,
       verseNumber: ayah.number,
@@ -293,10 +318,52 @@ export const buildAyahSegments = (
   });
 };
 
+export const isNativeQuranComReciter = (readerId: number): boolean =>
+  readerId >= 1 && readerId <= 12;
+
+export const isQdcSyncedReciter = (readerId: number): boolean =>
+  readerId === 97 || readerId === 161;
+
+interface QdcVerseTiming {
+  verse_key: string;
+  timestamp_from: number;
+  timestamp_to: number;
+  segments?: Array<number[]>;
+}
+
+const fetchQdcVerseTimingsMap = async (
+  surahId: number,
+  readerId: number
+): Promise<Record<string, QdcVerseTiming>> => {
+  try {
+    const res = await fetch(
+      `https://api.qurancdn.com/api/qdc/audio/reciters/${readerId}/audio_files?chapter=${surahId}&segments=true`
+    );
+    if (!res.ok) return {};
+    const data = await res.json();
+    const timings: QdcVerseTiming[] = data?.audio_files?.[0]?.verse_timings || [];
+    const map: Record<string, QdcVerseTiming> = {};
+    for (const t of timings) {
+      if (t?.verse_key) map[t.verse_key] = t;
+    }
+    return map;
+  } catch {
+    return {};
+  }
+};
+
 export const fetchSurahDetails = async (surahId: number, readerId: number = 6): Promise<Ayah[]> => {
-  const versesRes = await fetch(
-    `https://api.quran.com/api/v4/verses/by_chapter/${surahId}?language=ar&words=true&word_fields=text_uthmani,text_uthmani_simple,translation,audio_url,text_uthmani_tajweed,line_number,page_number&fields=text_uthmani,text_uthmani_tajweed,juz_number,page_number&audio=${readerId}&per_page=300`
-  );
+  // Native Quran.com reciters (1..12) fetch their exact alignment directly;
+  // QDC reciters (97, 161) fetch exact QDC alignments in parallel;
+  // Additional EveryAyah Studio-HQ reciters use Al-Husary (6) as phonetic word-weight seed
+  // which is then duration-calibrated to the real decoded MP3 waveform inside audioSilenceAnalyzer.
+  const apiAudioId = isNativeQuranComReciter(readerId) ? readerId : 6;
+  const [versesRes, qdcTimingsMap] = await Promise.all([
+    fetch(
+      `https://api.quran.com/api/v4/verses/by_chapter/${surahId}?language=ar&words=true&word_fields=text_uthmani,text_uthmani_simple,translation,audio_url,text_uthmani_tajweed,line_number,page_number&fields=text_uthmani,text_uthmani_tajweed,juz_number,page_number&audio=${apiAudioId}&per_page=300`
+    ),
+    isQdcSyncedReciter(readerId) ? fetchQdcVerseTimingsMap(surahId, readerId) : Promise.resolve({}),
+  ]);
   const versesData = await versesRes.json();
 
   if (!versesData.verses) {
@@ -316,25 +383,42 @@ export const fetchSurahDetails = async (surahId: number, readerId: number = 6): 
     console.error('Failed to fetch tafsir', e);
   }
 
-  return versesData.verses.map((v: any) => mapVerseToAyah(v, surahId, readerId, tafsirsMap));
+  return versesData.verses.map((v: any) =>
+    mapVerseToAyah(v, surahId, readerId, tafsirsMap, qdcTimingsMap[v.verse_key])
+  );
 };
 
 const pad3 = (n: number) => String(n).padStart(3, '0');
 
-// Highest available Studio HQ (128kbps–192kbps, CORS: *) audio directories matching Quran.com alignments
-const HQ_RECITER_AUDIO_BASE: Record<number, string> = {
+// Highest available Studio HQ (128kbps–192kbps, CORS: *) audio directories for all 13 natively-word-synced Sheikhs
+export const HQ_RECITER_AUDIO_BASE: Record<number, string> = {
+  // 12 Quran.com native word-synced reciters (max studio bitrate)
   6: 'https://everyayah.com/data/Husary_128kbps/',
   12: 'https://everyayah.com/data/Husary_Muallim_128kbps/',
   9: 'https://everyayah.com/data/Minshawy_Murattal_128kbps/',
   2: 'https://everyayah.com/data/Abdul_Basit_Murattal_192kbps/',
   11: 'https://everyayah.com/data/Mohammad_al_Tablaway_128kbps/',
+  7: 'https://everyayah.com/data/Alafasy_128kbps/',
+  3: 'https://everyayah.com/data/Abdurrahmaan_As-Sudais_192kbps/',
+  10: 'https://everyayah.com/data/Saood_ash-Shuraym_128kbps/',
+  4: 'https://everyayah.com/data/Abu_Bakr_Ash-Shaatree_128kbps/',
+  5: 'https://everyayah.com/data/Hani_Rifai_192kbps/',
+  8: 'https://everyayah.com/data/Minshawy_Mujawwad_192kbps/',
+  1: 'https://everyayah.com/data/Abdul_Basit_Mujawwad_128kbps/',
+  // QDC word-synced reciters
+  97: 'https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/',
+  161: 'https://everyayah.com/data/khalefa_al_tunaiji_64kbps/',
+  // Additional requested reciters (calibrated via real MP3 acoustic pause & speech-span analysis)
+  109: 'https://everyayah.com/data/Fares_Abbad_64kbps/',
+  112: 'https://everyayah.com/data/Ayman_Sowaid_64kbps/',
 };
 
 const mapVerseToAyah = (
   v: any,
   surahId: number,
   readerId: number,
-  tafsirsMap: Record<string, string>
+  tafsirsMap: Record<string, string>,
+  qdcTiming?: QdcVerseTiming
 ): Ayah => {
   const verseNumber = parseInt(v.verse_key.split(':')[1], 10);
 
@@ -351,19 +435,35 @@ const mapVerseToAyah = (
               : `https://audio.qurancdn.com/${rawAudioUrl}`
         )
       : '';
-  const rawAudioSegments: any[] = v.audio?.segments || [];
-  // Normalize all Quran.com v4 segment tuples to numbers [startWord0, endWord1Exclusive, startMs, endMs]
-  const numericSegments: Array<[number, number, number, number]> = rawAudioSegments
-    .filter((s: any) => Array.isArray(s) && s.length >= 4)
-    .map(
-      (s: any): [number, number, number, number] => [
-        Number(s[0]),
-        Number(s[1]),
-        Number(s[2]),
-        Number(s[3]),
-      ]
-    )
-    .filter((s) => s.every((n) => Number.isFinite(n)));
+
+  // Prefer QDC verse-relative word segments when available (reciters 97, 161);
+  // otherwise use Quran.com v4 segments [startWord0, endWord1Exclusive, startMs, endMs]
+  let numericSegments: Array<[number, number, number, number]> = [];
+  if (qdcTiming?.segments && qdcTiming.segments.length > 0) {
+    const baseMs = Number.isFinite(qdcTiming.timestamp_from) ? qdcTiming.timestamp_from : 0;
+    numericSegments = qdcTiming.segments
+      .filter((s) => Array.isArray(s) && s.length >= 3)
+      .map((s): [number, number, number, number] => {
+        const wordIdx0 = Math.max(0, Number(s[0]) - 1);
+        const startMs = Math.max(0, Number(s[1]) - baseMs);
+        const endMs = Math.max(startMs + 10, Number(s[2]) - baseMs);
+        return [wordIdx0, wordIdx0 + 1, startMs, endMs];
+      })
+      .filter((s) => s.every((n) => Number.isFinite(n)));
+  } else {
+    const rawAudioSegments: any[] = v.audio?.segments || [];
+    numericSegments = rawAudioSegments
+      .filter((s: any) => Array.isArray(s) && s.length >= 4)
+      .map(
+        (s: any): [number, number, number, number] => [
+          Number(s[0]),
+          Number(s[1]),
+          Number(s[2]),
+          Number(s[3]),
+        ]
+      )
+      .filter((s) => s.every((n) => Number.isFinite(n)));
+  }
 
   // Map word timings accurately — supports both exact 1-word tuples and multi-word merged tuples [start, end)
   const rawWordsList: any[] = v.words || [];

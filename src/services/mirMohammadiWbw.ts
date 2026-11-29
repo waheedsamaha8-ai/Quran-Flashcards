@@ -78,8 +78,11 @@ const pad3 = (n: number): string => String(n).padStart(3, '0');
 export const getMirVerseKey = (surahId: number, ayahNumber: number): string =>
   `${surahId}:${ayahNumber}`;
 
-export const getMirMohammadiVerseUrl = (surahId: number, ayahNumber: number): string =>
+export const getMirMohammadiDirectUrl = (surahId: number, ayahNumber: number): string =>
   `${MIR_MOHAMMADI_ARCHIVE_BASE}${pad3(surahId)}${pad3(ayahNumber)}.mp3`;
+
+export const getMirMohammadiVerseUrl = (surahId: number, ayahNumber: number): string =>
+  `/api/mir/audio/${pad3(surahId)}${pad3(ayahNumber)}.mp3`;
 
 export const setProtectedMirBlobUrl = (url: string | null): void => {
   protectedBlobUrl = url;
@@ -1211,7 +1214,7 @@ export const getCachedMirBlobUrl = (surahId: number, ayahNumber: number): string
   );
 };
 
-const MIR_FETCH_TIMEOUT_MS = 7500;
+const MIR_FETCH_TIMEOUT_MS = 6000;
 
 const fetchArrayBufferWithTimeout = async (
   url: string,
@@ -1229,8 +1232,9 @@ const fetchArrayBufferWithTimeout = async (
     : null;
 
   try {
+    const isSameOrigin = url.startsWith('/');
     const response = await fetch(url, {
-      mode: 'cors',
+      ...(isSameOrigin ? {} : { mode: 'cors' as RequestMode }),
       signal: controller?.signal,
     });
     if (!response.ok) return null;
@@ -1244,6 +1248,18 @@ const fetchArrayBufferWithTimeout = async (
       window.clearTimeout(timerId);
     }
   }
+};
+
+const fetchMirVerseArrayBuffer = async (
+  surahId: number,
+  ayahNumber: number,
+  timeoutMs: number = MIR_FETCH_TIMEOUT_MS
+): Promise<ArrayBuffer | null> => {
+  const proxyUrl = getMirMohammadiVerseUrl(surahId, ayahNumber);
+  const proxyBuf = await fetchArrayBufferWithTimeout(proxyUrl, timeoutMs);
+  if (proxyBuf) return proxyBuf;
+  const directUrl = getMirMohammadiDirectUrl(surahId, ayahNumber);
+  return fetchArrayBufferWithTimeout(directUrl, timeoutMs);
 };
 
 /**
@@ -1263,8 +1279,7 @@ export const ensureMirVerseBlobUrl = async (
 
   const task = (async (): Promise<string | null> => {
     try {
-      const url = getMirMohammadiVerseUrl(surahId, ayahNumber);
-      const arrayBuffer = await fetchArrayBufferWithTimeout(url, 6500);
+      const arrayBuffer = await fetchMirVerseArrayBuffer(surahId, ayahNumber, 6500);
       if (!arrayBuffer) return null;
       const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
       rawBlobUrlCache.set(key, blobUrl);
@@ -1297,8 +1312,7 @@ const fetchAndDecodeMirVerse = async (
 
   const task = (async (): Promise<RawDecodedMirVerse | null> => {
     try {
-      const url = getMirMohammadiVerseUrl(surahId, ayahNumber);
-      const arrayBuffer = await fetchArrayBufferWithTimeout(url, MIR_FETCH_TIMEOUT_MS);
+      const arrayBuffer = await fetchMirVerseArrayBuffer(surahId, ayahNumber, MIR_FETCH_TIMEOUT_MS);
       if (!arrayBuffer) return null;
 
       const existingBlob = rawBlobUrlCache.get(key);
@@ -1335,10 +1349,10 @@ const fetchAndDecodeMirVerse = async (
 };
 
 /**
- * Fetches Sheikh Ibrahim Mir Mohammadi's verse MP3 into a locally seekable Blob URL
- * and extracts (or retrieves from cache) his exact recitation chunks (1-word, 2-word, etc.),
- * automatically detecting and repairing archive cross-Ayah spillover boundaries when neighbor
- * verses are provided.
+ * Fetches Sheikh Ibrahim Mir Mohammadi's verse MP3 and extracts (or retrieves from cache)
+ * his exact recitation chunks (1-word, 2-word, etc.) immediately without blocking startup
+ * on neighbor fetches or full blob downloads. Any cross-Ayah spillover boundary refinement
+ * runs asynchronously in the background.
  */
 export const loadMirMohammadiVerse = async (
   surahId: number,
@@ -1362,7 +1376,8 @@ export const loadMirMohammadiVerse = async (
 
   const task = (async (): Promise<MirVerseAudioBundle | null> => {
     try {
-      // If exact recitation chunk boundaries are already cached in localStorage, skip OfflineAudioContext decoding
+      // Fast path 1: Persisted chunks already in localStorage -> return IMMEDIATELY with
+      // streamable same-origin Range URL while warming the Blob URL silently in the background.
       const persisted = loadPersistedChunksStore()[key];
       const persistedChunks =
         persisted && persisted.wordCount === words.length && persisted.chunks.length > 0
@@ -1370,10 +1385,18 @@ export const loadMirMohammadiVerse = async (
           : null;
 
       if (persistedChunks) {
-        const blobUrl = await ensureMirVerseBlobUrl(surahId, ayahNumber);
-        if (!blobUrl) return null;
+        const immediateUrl =
+          getCachedMirBlobUrl(surahId, ayahNumber) || getMirMohammadiVerseUrl(surahId, ayahNumber);
 
-        // Warm any cross-Ayah source MP3s referenced by persisted spillover chunks in the background
+        // Warm own + any cross-Ayah MP3s into Blob cache non-blocking
+        void ensureMirVerseBlobUrl(surahId, ayahNumber).then((warmBlob) => {
+          if (!warmBlob) return;
+          const existing = blobBundleCache.get(key);
+          if (existing && !existing.blobUrl.startsWith('blob:')) {
+            putInBlobCache(key, { ...existing, blobUrl: warmBlob });
+          }
+        });
+
         const extraAyahs = new Set<number>();
         for (const c of persistedChunks) {
           if (c.sourceAyahNumber !== undefined && c.sourceAyahNumber !== ayahNumber) {
@@ -1385,7 +1408,7 @@ export const loadMirMohammadiVerse = async (
         }
 
         const cachedBundle: MirVerseAudioBundle = {
-          blobUrl,
+          blobUrl: immediateUrl,
           chunks: persistedChunks,
           duration: persisted!.duration,
         };
@@ -1393,99 +1416,139 @@ export const loadMirMohammadiVerse = async (
         return cachedBundle;
       }
 
+      // Fast path 2: Decode ONLY this verse first and return immediately so playback never stalls!
       const decoded = await fetchAndDecodeMirVerse(surahId, ayahNumber);
       if (!decoded) return null;
 
-      let effectiveIslands = decoded.islands;
-      const subWords = buildAlignmentSubWords(words);
-
-      // Compute lightweight single-verse alignment diagnostics to check whether either boundary
-      // needs symmetric cross-Ayah spillover inspection (keeps normal healthy verses zero-overhead)
-      const overflowsWords = decoded.islands.length > subWords.length;
-      const soloEval = !overflowsWords
-        ? evaluateSubWordAlignment(subWords, decoded.islands)
-        : null;
-
-      const lastSpan = soloEval?.spans[soloEval.spans.length - 1];
-      const lastSpanWordCount = lastSpan ? lastSpan.endSubIdx - lastSpan.startSubIdx + 1 : 0;
-      const lastIslandDur =
-        decoded.islands.length > 0
-          ? Math.max(
-              0.25,
-              decoded.islands[decoded.islands.length - 1].end -
-                decoded.islands[decoded.islands.length - 1].start
-            )
-          : 1;
-      const lastSpanPredRatio =
-        lastSpan && soloEval ? (lastSpan.morae * soloEval.rate) / lastIslandDur : 1;
-
-      const firstSpan = soloEval?.spans[0];
-      const firstIslandDur =
-        decoded.islands.length > 0
-          ? Math.max(0.25, decoded.islands[0].end - decoded.islands[0].start)
-          : 0;
-      const firstSpanPredRatio =
-        firstSpan && soloEval ? (firstSpan.morae * soloEval.rate) / Math.max(0.25, firstIslandDur) : 1;
-
-      const shouldCheckPrevBoundary =
-        Boolean(neighborContext?.prevAyah && neighborContext.prevAyah.words.length > 0) &&
-        decoded.islands.length >= 2 &&
-        (overflowsWords ||
-          (soloEval !== null &&
-            (soloEval.rate > 0.36 ||
-              soloEval.avgDurCost > 0.35 ||
-              (firstIslandDur >= 2.8 && firstSpanPredRatio < 0.72))));
-
-      const shouldCheckNextBoundary =
-        Boolean(neighborContext?.nextAyah && neighborContext.nextAyah.words.length > 0) &&
-        !overflowsWords &&
-        (soloEval === null ||
-          soloEval.rate < 0.24 ||
-          soloEval.avgDurCost > 0.35 ||
-          (lastSpanWordCount >= 3 && lastSpanPredRatio > 1.3) ||
-          decoded.islands.length <= Math.max(1, Math.floor(subWords.length * 0.45)));
-
-      // 1. Check whether leading islands in this MP3 actually belong to the tail of prevAyah
-      if (shouldCheckPrevBoundary && neighborContext?.prevAyah) {
-        const prevDecoded = await fetchAndDecodeMirVerse(surahId, neighborContext.prevAyah.ayahNumber);
-        if (prevDecoded) {
-          const dropCount = findForwardBoundaryShift(
-            neighborContext.prevAyah.words,
-            prevDecoded.islands,
-            words,
-            decoded.islands
-          );
-          if (dropCount > 0 && dropCount < effectiveIslands.length) {
-            effectiveIslands = effectiveIslands.slice(dropCount);
-          }
-        }
-      }
-
-      // 2. Check whether this verse's tail spilled forward into the start of nextAyah's MP3
-      if (shouldCheckNextBoundary && neighborContext?.nextAyah) {
-        const nextDecoded = await fetchAndDecodeMirVerse(surahId, neighborContext.nextAyah.ayahNumber);
-        if (nextDecoded) {
-          const stealCount = findForwardBoundaryShift(
-            words,
-            effectiveIslands,
-            neighborContext.nextAyah.words,
-            nextDecoded.islands
-          );
-          if (stealCount > 0 && stealCount < nextDecoded.islands.length) {
-            effectiveIslands = [...effectiveIslands, ...nextDecoded.islands.slice(0, stealCount)];
-          }
-        }
-      }
-
-      const chunks = alignWordsToTimedIslands(words, effectiveIslands, ayahNumber, decoded.duration);
-      savePersistedChunks(key, ayahNumber, words.length, decoded.duration, chunks);
+      const immediateChunks = alignWordsToTimedIslands(
+        words,
+        decoded.islands,
+        ayahNumber,
+        decoded.duration
+      );
+      savePersistedChunks(key, ayahNumber, words.length, decoded.duration, immediateChunks);
 
       const bundle: MirVerseAudioBundle = {
         blobUrl: decoded.blobUrl,
-        chunks,
+        chunks: immediateChunks,
         duration: decoded.duration,
       };
       putInBlobCache(key, bundle);
+
+      // Background-only spillover check: never delays initial verse card readiness or playback
+      if (neighborContext?.prevAyah || neighborContext?.nextAyah) {
+        const subWords = buildAlignmentSubWords(words);
+        const overflowsWords = decoded.islands.length > subWords.length;
+        const soloEval = !overflowsWords
+          ? evaluateSubWordAlignment(subWords, decoded.islands)
+          : null;
+
+        const lastSpan = soloEval?.spans[soloEval.spans.length - 1];
+        const lastSpanWordCount = lastSpan ? lastSpan.endSubIdx - lastSpan.startSubIdx + 1 : 0;
+        const lastIslandDur =
+          decoded.islands.length > 0
+            ? Math.max(
+                0.25,
+                decoded.islands[decoded.islands.length - 1].end -
+                  decoded.islands[decoded.islands.length - 1].start
+              )
+            : 1;
+        const lastSpanPredRatio =
+          lastSpan && soloEval ? (lastSpan.morae * soloEval.rate) / lastIslandDur : 1;
+
+        const firstSpan = soloEval?.spans[0];
+        const firstIslandDur =
+          decoded.islands.length > 0
+            ? Math.max(0.25, decoded.islands[0].end - decoded.islands[0].start)
+            : 0;
+        const firstSpanPredRatio =
+          firstSpan && soloEval
+            ? (firstSpan.morae * soloEval.rate) / Math.max(0.25, firstIslandDur)
+            : 1;
+
+        const shouldCheckPrevBoundary =
+          Boolean(neighborContext?.prevAyah && neighborContext.prevAyah.words.length > 0) &&
+          decoded.islands.length >= 2 &&
+          (overflowsWords ||
+            (soloEval !== null &&
+              (soloEval.rate > 0.36 ||
+                soloEval.avgDurCost > 0.35 ||
+                (firstIslandDur >= 2.8 && firstSpanPredRatio < 0.72))));
+
+        const shouldCheckNextBoundary =
+          Boolean(neighborContext?.nextAyah && neighborContext.nextAyah.words.length > 0) &&
+          !overflowsWords &&
+          (soloEval === null ||
+            soloEval.rate < 0.24 ||
+            soloEval.avgDurCost > 0.35 ||
+            (lastSpanWordCount >= 3 && lastSpanPredRatio > 1.3) ||
+            decoded.islands.length <= Math.max(1, Math.floor(subWords.length * 0.45)));
+
+        if (shouldCheckPrevBoundary || shouldCheckNextBoundary) {
+          void (async () => {
+            try {
+              let refinedIslands = decoded.islands;
+              let changed = false;
+
+              if (shouldCheckPrevBoundary && neighborContext?.prevAyah) {
+                const prevDecoded = await fetchAndDecodeMirVerse(
+                  surahId,
+                  neighborContext.prevAyah.ayahNumber
+                );
+                if (prevDecoded) {
+                  const dropCount = findForwardBoundaryShift(
+                    neighborContext.prevAyah.words,
+                    prevDecoded.islands,
+                    words,
+                    decoded.islands
+                  );
+                  if (dropCount > 0 && dropCount < refinedIslands.length) {
+                    refinedIslands = refinedIslands.slice(dropCount);
+                    changed = true;
+                  }
+                }
+              }
+
+              if (shouldCheckNextBoundary && neighborContext?.nextAyah) {
+                const nextDecoded = await fetchAndDecodeMirVerse(
+                  surahId,
+                  neighborContext.nextAyah.ayahNumber
+                );
+                if (nextDecoded) {
+                  const stealCount = findForwardBoundaryShift(
+                    words,
+                    refinedIslands,
+                    neighborContext.nextAyah.words,
+                    nextDecoded.islands
+                  );
+                  if (stealCount > 0 && stealCount < nextDecoded.islands.length) {
+                    refinedIslands = [...refinedIslands, ...nextDecoded.islands.slice(0, stealCount)];
+                    changed = true;
+                  }
+                }
+              }
+
+              if (changed) {
+                const refinedChunks = alignWordsToTimedIslands(
+                  words,
+                  refinedIslands,
+                  ayahNumber,
+                  decoded.duration
+                );
+                savePersistedChunks(key, ayahNumber, words.length, decoded.duration, refinedChunks);
+                putInBlobCache(key, {
+                  blobUrl: decoded.blobUrl,
+                  chunks: refinedChunks,
+                  duration: decoded.duration,
+                });
+              }
+            } catch {
+              // Ignore background spillover refinement errors
+            }
+          })();
+        }
+      }
+
       return bundle;
     } catch {
       return null;
