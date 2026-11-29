@@ -38,8 +38,8 @@ export type AudioMasteringProfile =
   | 'word_qurancdn'
   | `reciter_${number}`;
 
-const STORAGE_KEY = 'quran_reciter_loudness_v2';
-const LEGACY_STORAGE_KEYS = ['quran_reciter_loudness_v1'];
+const STORAGE_KEY = 'quran_reciter_loudness_v3';
+const LEGACY_STORAGE_KEYS = ['quran_reciter_loudness_v1', 'quran_reciter_loudness_v2'];
 
 /**
  * Exact EBU R128 measured linear gains targeting a unified -13.0 LUFS studio broadcast loudness
@@ -67,7 +67,7 @@ const INITIAL_PROFILE_GAINS: Record<string, number> = {
   reciter_97: 1.00,  // Yasser Ad-Dussary (-13.0 LUFS)
   reciter_161: 1.50, // Khalifa Al-Tunaiji (-16.5 LUFS)
   reciter_109: 1.11, // Fares Abbad (-13.9 LUFS)
-  reciter_112: 0.84, // Ayman Rushdi Suwaid (-11.4 LUFS)
+  reciter_112: 1.88, // Ayman Rushdi Suwaid (normal verses -17.5 LUFS -> boosted clear & full)
 
   // Generic fallbacks
   standard: 1.22,

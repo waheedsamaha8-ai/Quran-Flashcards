@@ -51,7 +51,7 @@ import {
   SegmentSplitSavePayload,
   SegmentEditorTab,
 } from './components/SegmentSplitterModal';
-import { AyahEndOrnament } from './components/ArabesqueOrnament';
+import { AyahEndOrnament, getOrnamentPalette } from './components/ArabesqueOrnament';
 import {
   Surah,
   Ayah,
@@ -8767,7 +8767,7 @@ export default function App() {
               exit={{ y: 8, opacity: 0 }}
               transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg max-h-[90dvh] rounded-2xl shadow-2xl border flex flex-col overflow-hidden"
+              className="w-full max-w-xl max-h-[90dvh] rounded-2xl shadow-2xl border flex flex-col overflow-hidden"
               style={{
                 backgroundColor: 'var(--app-modal)',
                 borderColor: 'var(--app-modal-border)',
@@ -8782,7 +8782,7 @@ export default function App() {
                 <div>
                   <h3 className="font-amiri text-xl font-bold">إدارة زخارف الكروت</h3>
                   <div className="text-[11px]" style={{ color: 'var(--app-modal-muted)' }}>
-                    {toArabicDigits(AYAH_ORNAMENT_STYLES.length)} زخرفة متنوعة · غنية لنهاية الآية وبسيطة للكروت العادية
+                    {toArabicDigits(AYAH_ORNAMENT_STYLES.length)} زخارف إسلامية مختارة · غنية لنهاية الآية وبسيطة للكروت العادية
                   </div>
                 </div>
                 <button
@@ -8873,10 +8873,11 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 12 Ornament Styles Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {/* Curated 8 Masterpiece Ornament Styles Gallery */}
+                <div className="grid grid-cols-2 gap-3">
                   {AYAH_ORNAMENT_STYLES.map((styleOpt) => {
                     const isSelected = ornamentStyle === styleOpt.id && showEndOfAyahOrnament;
+                    const p = getOrnamentPalette(theme, styleOpt.id);
                     return (
                       <button
                         key={styleOpt.id}
@@ -8885,7 +8886,7 @@ export default function App() {
                           setOrnamentStyle(styleOpt.id);
                           if (!showEndOfAyahOrnament) setShowEndOfAyahOrnament(true);
                         }}
-                        className="flex flex-col text-right rounded-xl border p-2 transition-all cursor-pointer hover:opacity-95"
+                        className="flex flex-col text-right rounded-xl border p-2.5 transition-all cursor-pointer hover:opacity-95"
                         style={{
                           backgroundColor: isSelected
                             ? 'var(--app-modal-surface)'
@@ -8898,13 +8899,13 @@ export default function App() {
                             : undefined,
                         }}
                       >
-                        {/* Live Miniature Ornament Preview */}
+                        {/* High-Detail Illuminated Miniature Preview */}
                         <div
-                          className="relative w-full h-20 mb-2 border overflow-hidden flex items-center justify-center"
+                          className="relative w-full h-24 sm:h-28 mb-2.5 border overflow-hidden flex items-center justify-center"
                           style={{
                             backgroundColor: 'var(--app-card)',
                             color: 'var(--app-card-text)',
-                            borderColor: 'rgba(158, 120, 29, 0.25)',
+                            borderColor: `${p.primary}44`,
                           }}
                         >
                           <AyahEndOrnament
@@ -8915,17 +8916,29 @@ export default function App() {
                             showTopCrest={true}
                             compact={true}
                           />
-                          <span className="relative z-20 font-quran text-lg pt-2">عَظِيمٌ</span>
+                          <span className="relative z-20 font-quran text-xl sm:text-2xl pt-2">عَظِيمٌ</span>
                         </div>
 
-                        <div className="flex items-center justify-between gap-1 w-full">
-                          <span className="text-xs font-bold truncate">{styleOpt.name}</span>
+                        <div className="flex items-center justify-between gap-1.5 w-full">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="flex items-center shrink-0 -space-x-1 space-x-reverse">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-white/50"
+                                style={{ backgroundColor: p.primary }}
+                              />
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-white/50"
+                                style={{ backgroundColor: p.accent }}
+                              />
+                            </span>
+                            <span className="text-xs sm:text-[13px] font-bold truncate">{styleOpt.name}</span>
+                          </div>
                           {isSelected && (
                             <Check size={14} className="shrink-0" style={{ color: 'var(--app-accent-strong)' }} />
                           )}
                         </div>
                         <span
-                          className="text-[10px] leading-snug line-clamp-1 mt-0.5"
+                          className="text-[10.5px] leading-snug line-clamp-2 mt-1"
                           style={{ color: 'var(--app-modal-muted)' }}
                         >
                           {styleOpt.subtitle}

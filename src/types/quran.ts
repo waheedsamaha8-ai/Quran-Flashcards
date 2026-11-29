@@ -24,37 +24,25 @@ export type AyahOrnamentStyle =
   | 'madinah'
   | 'ottoman'
   | 'andalusi'
+  | 'persian_tazhib'
   | 'mamluk'
-  | 'fatimid'
-  | 'moroccan'
   | 'damascene'
   | 'kufic'
-  | 'seljuk'
-  | 'abbasid'
-  | 'crescent_arch'
-  | 'persian_tazhib'
-  | 'geometric_hex'
-  | 'royal_minimal';
+  | 'crescent_arch';
 
 export const AYAH_ORNAMENT_STYLES: ReadonlyArray<{
   id: AyahOrnamentStyle;
   name: string;
   subtitle: string;
 }> = [
-  { id: 'madinah', name: 'المصحف الشريف', subtitle: 'إطار مزدوج وفاصلة المدينة المثمّنة' },
-  { id: 'ottoman', name: 'القبة العثمانية', subtitle: 'قبة مذهّبة وإطار لؤلؤي فيروزي' },
-  { id: 'andalusi', name: 'تخريم الحمراء', subtitle: 'عقود أندلسية مفصّصة ونجمة ١٢ شعاعاً' },
-  { id: 'kufic', name: 'المتاهة الكوفية', subtitle: 'زوايا كوفية متدرجة وخطوط معمارية' },
-  { id: 'moroccan', name: 'الزليج المغربي', subtitle: 'شريط فسيفساء معيني وشمس فاسية' },
-  { id: 'mamluk', name: 'الخرطوشة المملوكية', subtitle: 'زوايا مشطوفة ونجوم نحاسية مزدوجة' },
-  { id: 'fatimid', name: 'عقود الأزهر', subtitle: 'أقواس فاطمية وشعاع زاوية وهلال' },
-  { id: 'damascene', name: 'التوريق الدمشقي', subtitle: 'أغصان وأوراق نباتية منحنية ناعمة' },
-  { id: 'seljuk', name: 'الضفيرة السلجوقية', subtitle: 'حواف مضفورة ومعينات سلجوقية' },
-  { id: 'persian_tazhib', name: 'التذهيب اللازوردي', subtitle: 'شمسات زاوية بالذهب والأزرق اللازوردي' },
-  { id: 'abbasid', name: 'المخطوط العباسي', subtitle: 'شرائط مخطوطة ونقاط تذهيب ثلاثية' },
-  { id: 'crescent_arch', name: 'المحراب والقنديل', subtitle: 'عقود محرابية وقناديل جانبية معلّقة' },
-  { id: 'geometric_hex', name: 'الشبك السداسي', subtitle: 'هندسة خلية سداسية وجوهرة معاصرة' },
-  { id: 'royal_minimal', name: 'المقصوص الملكي', subtitle: 'زوايا مقصوصة معكوسة وبساطة فاخرة' },
+  { id: 'madinah', name: 'المصحف الشريف', subtitle: 'تذهيب ملكي بلوزات ركنية ونجمة ربع الحزب' },
+  { id: 'ottoman', name: 'التذهيب العثماني', subtitle: 'أزهار اللاله وفن الإزنيك الفيروزي وقبة مذهّبة' },
+  { id: 'andalusi', name: 'عقود الحمراء', subtitle: 'أقواس أندلسية مفصّصة ونجمة إشبيلية الاثني عشرية' },
+  { id: 'persian_tazhib', name: 'شمسة التذهيب اللازوردي', subtitle: 'إشعاعات شمسية باللازورد العميق والذهب الخالص' },
+  { id: 'mamluk', name: 'مصحف السلاطين المملوكي', subtitle: 'ضفائر هندسية مملوكية وخرطوشة ملكية مذهّبة' },
+  { id: 'damascene', name: 'التوريق الدمشقي', subtitle: 'أغصان إسليمي وأوراق مشقوقة وبراعم ياسمين' },
+  { id: 'kufic', name: 'الهندسة الكوفية', subtitle: 'تعشيق كوفي مربّع متدرّج وختم معماري هندسي' },
+  { id: 'crescent_arch', name: 'المحراب والقنديل', subtitle: 'عقود محرابية وهلال مضيء وقناديل جانبية معلّقة' },
 ] as const;
 
 export interface ModeSettings {
